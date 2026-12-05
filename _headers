@@ -1,0 +1,26 @@
+# _headers — Netlify custom response headers (owner: netlify-static-deploy-expert)
+# Docs: https://docs.netlify.com/manage/routing/headers/
+# App files (/, /src/*) keep Netlify's default "public, max-age=0, must-revalidate",
+# so a new deploy shows at once. Only the versioned vendor folder is cached for a year.
+
+/vendor/*
+  Cache-Control: public, max-age=31536000, immutable
+  X-Content-Type-Options: nosniff
+
+/*.wasm
+  Content-Type: application/wasm
+
+/*
+  Permissions-Policy: camera=(self), microphone=(), geolocation=()
+  Referrer-Policy: strict-origin-when-cross-origin
+  X-Content-Type-Options: nosniff
+
+# Page CSP: everything from this origin only (no third-party requests).
+# blob: is needed for gallery thumbnails and downloads; 'wasm-unsafe-eval' and
+# 'unsafe-eval' are kept in case a browser applies the page policy to the worker,
+# where OpenCV.js (Emscripten/embind) compiles Wasm and builds functions at runtime.
+/
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'unsafe-eval'; worker-src 'self'; connect-src 'self'; img-src 'self' blob: data:; media-src 'self' blob: mediastream:; style-src 'self'; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'; frame-ancestors 'none'
+
+/index.html
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'unsafe-eval'; worker-src 'self'; connect-src 'self'; img-src 'self' blob: data:; media-src 'self' blob: mediastream:; style-src 'self'; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'; frame-ancestors 'none'

@@ -1,0 +1,11 @@
+# netlify.toml — static site, no functions, no secrets (owner: netlify-static-deploy-expert)
+# The only build step downloads the pinned OpenCV.js into vendor/ (not committed to Git).
+
+[build]
+  publish = "."
+  command = "sh scripts/fetch-opencv.sh"
+
+[build.environment]
+  OPENCV_VERSION = "4.13.0"
+
+# Response headers live in /_headers (one place to read and check them).

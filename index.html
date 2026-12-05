@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Sketch Studio — turn a photo into a sketch</title>
+  <meta name="description" content="Turn a photo into a pencil, ink or charcoal sketch. Runs entirely in your browser with OpenCV.js; nothing is uploaded.">
+  <meta name="color-scheme" content="light dark">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/src/styles.css">
+  <script type="module" src="/src/app.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="toolbar glass">
+    <div class="brand"><span class="brand__mark" aria-hidden="true"></span><span>Sketch Studio</span></div>
+    <nav class="segmented" aria-label="Main">
+      <button type="button" id="nav-studio" data-view="studio" aria-current="page">Studio</button>
+      <button type="button" id="nav-gallery" data-view="gallery">Gallery <span class="badge" id="gallery-count" hidden>0</span></button>
+    </nav>
+    <button type="button" class="btn btn--plain" id="open-repair" aria-haspopup="dialog">
+      <span class="icon-wrench" aria-hidden="true"></span><span>Repair</span>
+    </button>
+  </header>
+
+  <main id="main" class="main" tabindex="-1">
+    <div id="banner" class="banner" role="alert" hidden>
+      <span class="banner__text" id="banner-text"></span>
+      <button type="button" class="btn" id="banner-action" hidden></button>
+    </div>
+
+    <!-- ============ Studio view ============ -->
+    <section id="view-studio" aria-labelledby="studio-heading">
+      <h1 id="studio-heading" class="sr-only">Studio</h1>
+
+      <!-- S0/S1: Start (empty state + engine loading) -->
+      <div id="start" class="hero dropzone">
+        <div class="hero__art" aria-hidden="true"></div>
+        <h2 class="hero__title">Turn a photo into a sketch.</h2>
+        <p class="hero__subtitle">Pencil, ink or charcoal — processed on your device. Nothing is uploaded.</p>
+        <div class="hero__actions">
+          <button type="button" id="choose-photo" class="btn btn--primary btn--large" aria-disabled="true" aria-describedby="engine-status">
+            <span class="icon-photo" aria-hidden="true"></span><span>Choose Photo</span>
+          </button>
+          <button type="button" id="take-photo" class="btn btn--large" aria-disabled="true" aria-describedby="engine-status" aria-haspopup="dialog">
+            <span class="icon-camera" aria-hidden="true"></span><span>Take Photo</span>
+          </button>
+        </div>
+        <div class="status" id="engine-status-row">
+          <div class="progress" id="engine-progress" aria-hidden="true"></div>
+          <p id="engine-status">Getting the sketch engine ready… (about 3.5 MB, first visit only)</p>
+        </div>
+        <div class="hero__actions" id="engine-actions" hidden>
+          <button type="button" class="btn" id="reload-page">Reload</button>
+          <button type="button" class="btn btn--plain" id="engine-open-repair">Repair</button>
+        </div>
+        <input type="file" id="file-input" accept="image/*" hidden>
+      </div>
+
+      <!-- S3: Studio -->
+      <div id="studio" class="studio" hidden>
+        <div>
+          <div class="stage" id="stage">
+            <canvas id="preview-canvas" width="1" height="1" role="img" aria-label="Sketch preview"></canvas>
+            <span class="stage__chip glass" id="updating-chip" hidden>Updating…</span>
+          </div>
+          <p class="stage__info" id="stage-info"></p>
+        </div>
+
+        <form class="controls glass" id="controls" aria-label="Sketch controls" novalidate>
+          <div class="controls__group">
+            <span class="controls__label" id="style-label">Style</span>
+            <fieldset class="segmented segmented--large" id="style-picker" aria-labelledby="style-label">
+              <legend>Style</legend>
+              <div class="segmented__option"><input type="radio" name="style" id="style-pencil" value="pencil" checked><label for="style-pencil">Pencil</label></div>
+              <div class="segmented__option"><input type="radio" name="style" id="style-ink" value="ink"><label for="style-ink">Ink</label></div>
+              <div class="segmented__option"><input type="radio" name="style" id="style-charcoal" value="charcoal"><label for="style-charcoal">Charcoal</label></div>
+            </fieldset>
+            <fieldset class="segmented" id="ink-mode" hidden>
+              <legend>Ink mode</legend>
+              <div class="segmented__option"><input type="radio" name="ink-mode" id="ink-lines" value="lines" checked><label for="ink-lines">Lines</label></div>
+              <div class="segmented__option"><input type="radio" name="ink-mode" id="ink-fill" value="fill"><label for="ink-fill">Fill</label></div>
+            </fieldset>
+          </div>
+
+          <div class="controls__group">
+            <div class="field">
+              <div class="field__head"><label for="detail">Detail</label><output id="detail-out" for="detail">50</output></div>
+              <input type="range" id="detail" name="detail" min="0" max="100" step="1" value="50" aria-describedby="detail-help" aria-valuetext="Detail 50 of 100">
+              <p class="field__help" id="detail-help">More lines and finer texture</p>
+            </div>
+            <div class="field">
+              <div class="field__head"><label for="contrast">Contrast</label><output id="contrast-out" for="contrast">50</output></div>
+              <input type="range" id="contrast" name="contrast" min="0" max="100" step="1" value="50" aria-describedby="contrast-help" aria-valuetext="Contrast 50 of 100">
+              <p class="field__help" id="contrast-help">Darker lines, whiter paper</p>
+            </div>
+            <div class="controls__row">
+              <button type="button" class="btn" id="compare" aria-pressed="false">Hold to Compare</button>
+              <button type="button" class="btn btn--link" id="reset-sliders">Reset</button>
+            </div>
+          </div>
+
+          <div class="controls__group">
+            <button type="button" class="btn btn--primary btn--large btn--block" id="save">Save to Gallery</button>
+            <button type="button" class="btn btn--plain btn--block" id="new-photo">New Photo</button>
+          </div>
+        </form>
+      </div>
+    </section>
+
+    <!-- ============ Gallery view ============ -->
+    <section id="view-gallery" aria-labelledby="gallery-heading" hidden>
+      <div class="gallery-head">
+        <h1 id="gallery-heading" class="view-title">Your Gallery</h1>
+        <button type="button" class="btn" id="export-all">Export All</button>
+      </div>
+      <p class="note" id="gallery-note">Sketches are stored only in this browser.</p>
+      <p class="status" id="gallery-status" role="status"></p>
+      <ul class="grid" id="gallery-grid" aria-label="Saved sketches"></ul>
+      <div class="empty" id="gallery-empty" hidden>
+        <p class="empty__title">Your sketches will appear here.</p>
+        <p class="note">Sketches are stored only in this browser.</p>
+        <button type="button" class="btn btn--primary" id="go-studio">Go to Studio</button>
+      </div>
+      <div class="more"><button type="button" class="btn" id="show-more" hidden>Show More</button></div>
+    </section>
+  </main>
+
+  <!-- S2: Camera -->
+  <dialog id="camera-dialog" class="sheet glass" aria-labelledby="camera-title">
+    <div class="sheet__header">
+      <h2 class="sheet__title" id="camera-title">Take Photo</h2>
+      <button type="button" class="btn btn--plain" id="camera-close">Cancel</button>
+    </div>
+    <div class="sheet__body">
+      <div class="sheet__media"><video id="camera-video" autoplay muted playsinline aria-label="Camera preview"></video></div>
+      <p class="status" id="camera-status" role="status">Allow camera access to take a photo.</p>
+    </div>
+    <div class="sheet__footer">
+      <button type="button" class="btn" id="camera-switch" hidden>Switch Camera</button>
+      <button type="button" class="btn" id="camera-choose" hidden>Choose Photo Instead</button>
+      <button type="button" class="btn btn--primary btn--large" id="camera-capture" disabled>Capture</button>
+    </div>
+  </dialog>
+
+  <!-- S5: Sketch detail -->
+  <dialog id="detail-dialog" class="sheet glass" aria-labelledby="detail-title">
+    <div class="sheet__header">
+      <h2 class="sheet__title" id="detail-title">Sketch</h2>
+      <button type="button" class="btn btn--plain" id="detail-close">Done</button>
+    </div>
+    <div class="sheet__body">
+      <div class="sheet__media"><img id="detail-img" alt=""></div>
+      <p class="note" id="detail-meta"></p>
+      <form id="rename-form" class="controls__row" hidden>
+        <label for="rename-input" class="sr-only">Sketch name</label>
+        <input type="text" id="rename-input" class="text-input" maxlength="120" autocomplete="off">
+        <button type="submit" class="btn btn--primary">Save Name</button>
+        <button type="button" class="btn btn--plain" id="rename-cancel">Cancel</button>
+      </form>
+      <p class="status" id="detail-status" role="status"></p>
+    </div>
+    <div class="sheet__footer">
+      <button type="button" class="btn btn--destructive" id="detail-delete">Delete</button>
+      <button type="button" class="btn" id="detail-compare" aria-pressed="false">Hold to Compare</button>
+      <button type="button" class="btn" id="detail-rename">Rename</button>
+      <button type="button" class="btn" id="detail-edit">Edit Again</button>
+      <button type="button" class="btn btn--primary" id="detail-download">Download</button>
+    </div>
+  </dialog>
+
+  <!-- S6: Repair -->
+  <dialog id="repair-dialog" class="sheet glass" aria-labelledby="repair-title">
+    <div class="sheet__header">
+      <h2 class="sheet__title" id="repair-title">Repair</h2>
+      <button type="button" class="btn btn--plain" id="repair-close">Done</button>
+    </div>
+    <div class="sheet__body">
+      <ul class="repair-list">
+        <li class="repair-row">
+          <h3>Sketch engine</h3>
+          <p id="repair-engine">Checking…</p>
+          <div class="controls__row"><button type="button" class="btn" id="repair-restart">Restart Engine</button></div>
+        </li>
+        <li class="repair-row">
+          <h3>Storage</h3>
+          <p id="repair-usage">Checking storage…</p>
+          <div class="meter" aria-hidden="true"><div class="meter__bar" id="repair-meter"></div></div>
+          <p id="repair-persist"></p>
+          <div class="controls__row">
+            <button type="button" class="btn" id="repair-persist-btn" hidden>Protect My Gallery</button>
+            <button type="button" class="btn" id="repair-delete-oldest">Delete Oldest 10</button>
+          </div>
+        </li>
+        <li class="repair-row">
+          <h3>Export gallery</h3>
+          <p id="repair-export-status">Download every sketch and original photo as a .zip file.</p>
+          <div class="controls__row"><button type="button" class="btn" id="repair-export">Export Gallery</button></div>
+        </li>
+        <li class="repair-row">
+          <h3>Reset app data</h3>
+          <p>Deletes every sketch and setting stored by Sketch Studio in this browser.</p>
+          <div class="controls__row"><button type="button" class="btn btn--destructive" id="repair-reset">Reset App Data</button></div>
+        </li>
+        <li class="repair-row">
+          <h3>Still stuck?</h3>
+          <ol>
+            <li>Close other Sketch Studio tabs, then reload this page.</li>
+            <li>In Chrome, open DevTools (F12, or Cmd+Option+I on a Mac) → Application → Storage.</li>
+            <li>Tick IndexedDB and click <strong>Clear site data</strong>. This deletes the gallery, so export first if you can.</li>
+          </ol>
+        </li>
+      </ul>
+    </div>
+  </dialog>
+
+  <!-- S7: Confirm -->
+  <dialog id="confirm-dialog" class="alert glass" role="alertdialog" aria-labelledby="confirm-title" aria-describedby="confirm-body">
+    <div class="sheet__header"><h2 class="sheet__title" id="confirm-title">Are you sure?</h2></div>
+    <div class="sheet__body"><p id="confirm-body"></p></div>
+    <div class="sheet__footer">
+      <button type="button" class="btn" id="confirm-cancel">Cancel</button>
+      <button type="button" class="btn btn--destructive" id="confirm-ok">Delete</button>
+    </div>
+  </dialog>
+
+  <div class="toast-region" id="toasts" aria-live="polite"></div>
+  <div class="sr-only" id="announcer" aria-live="polite" aria-atomic="true"></div>
+</body>
+</html>

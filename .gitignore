@@ -1,0 +1,10 @@
+# OpenCV.js is downloaded at build time by scripts/fetch-opencv.sh (never committed)
+vendor/
+# Test tooling
+node_modules/
+tests/node_modules/
+tests/test-results/
+tests/playwright-report/
+# Netlify CLI local state
+.netlify/
+.DS_Store

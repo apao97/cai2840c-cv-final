@@ -1,0 +1,46 @@
+// Shared helpers for the e2e specs (qa-test-engineer).
+import { expect } from '@playwright/test';
+import { makePng } from '../helpers/png.mjs';
+
+export async function openApp(page, path = '/?debug=1') {
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(String(e)));
+  await page.goto(path);
+  await expect(page.locator('#engine-status')).toHaveText('Ready. Choose a photo to start.', { timeout: 30_000 });
+  await expect(page.locator('#choose-photo')).toHaveAttribute('aria-disabled', 'false');
+  return errors;
+}
+
+export async function upload(page, width = 640, height = 480) {
+  await page.locator('#file-input').setInputFiles({ name: `fixture-${width}x${height}.png`, mimeType: 'image/png', buffer: makePng(width, height) });
+  await expect(page.locator('#studio')).toBeVisible();
+}
+
+/** Simple stats of the preview canvas: hash, mean and stddev of luminance. */
+export function canvasStats(page) {
+  return page.evaluate(() => {
+    const c = document.getElementById('preview-canvas');
+    const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+    let h = 2166136261, sum = 0, sq = 0; const n = d.length / 4;
+    for (let i = 0; i < d.length; i += 4) {
+      const y = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+      sum += y; sq += y * y; h = Math.imul(h ^ d[i], 16777619);
+    }
+    const mean = sum / n;
+    return { hash: h >>> 0, mean, std: Math.sqrt(Math.max(0, sq / n - mean * mean)), w: c.width, h: c.height };
+  });
+}
+
+export async function waitForChange(page, prevHash) {
+  await expect.poll(async () => (await canvasStats(page)).hash, { timeout: 20_000 }).not.toBe(prevHash);
+  await expect(page.locator('#updating-chip')).toBeHidden();
+  return canvasStats(page);
+}
+
+export async function setSlider(page, id, value) {
+  await page.locator('#' + id).evaluate((el, v) => {
+    el.value = String(v);
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  }, value);
+}
