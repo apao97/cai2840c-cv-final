@@ -13,6 +13,7 @@ Research context for the CAI2840C computer vision final project, written to brie
 | 3 | [03-indexeddb-storage.md](03-indexeddb-storage.md) | Database schema for sketches (original + sketch Blobs), settings, and history; versions/migrations, transactions, storage quotas, persistence, eviction |
 | 4 | [04-netlify-deployment.md](04-netlify-deployment.md) | Serving `opencv.js`/`.wasm` on Netlify: measured file size vs. Netlify's 10 MB guidance, MIME types, compression, `_headers` caching rules, deploy checklist |
 | 5 | [05-troubleshooting-hangs.md](05-troubleshooting-hangs.md) | Why the app can hang (stuck worker, blocked DB upgrade, memory) and how a user recovers with Chrome DevTools (Application → IndexedDB, Storage, Clear site data) |
+| 6 | [expert-roster.md](expert-roster.md) | The 10-agent team that designs, builds, tests and deploys the app (orchestrator, meta-agent, OpenCV.js, WebAssembly, IndexedDB, Sable, Wren, web platform, Netlify, QA), with a skills matrix showing who shares each skill |
 
 ## Architecture at a glance
 
