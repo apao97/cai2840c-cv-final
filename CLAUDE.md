@@ -1,0 +1,85 @@
+# Photo-to-Sketch Studio — team guide for Claude Code
+
+CAI2840C computer vision final project. A user uploads a photo or takes one with the webcam, OpenCV.js turns it into a **pencil sketch, ink outline or charcoal drawing** with **Detail** and **Contrast** sliders, and every finished sketch is saved to a gallery (the scan library) that survives a page refresh.
+
+## Fixed decisions (do not revisit)
+- **Everything runs in the browser.** Deployed to **Netlify as a static site**: no servers, no Netlify Functions, no API keys, no data leaves the device.
+- **OpenCV.js 4.13.0** (pinned by number) does the computer vision. It is WebAssembly and runs in **one classic Web Worker**, so the page never freezes.
+- **IndexedDB** database `sketch-studio` keeps the scan library (original + sketch image Blobs, settings, history).
+- Plain HTML/CSS/JS with native ES modules; no framework, no bundler.
+
+Research behind every decision: [docs/README.md](docs/README.md). Team definition: [docs/expert-roster.md](docs/expert-roster.md).
+
+## The team
+Ten project subagents live in `.claude/agents/`; 23 project skills live in `.claude/skills/<skill-name>/SKILL.md`. Each agent's `skills:` field preloads the skills it owns (●) and uses (○) in the roster's skill matrix.
+
+| Agent | Persona | Job |
+|---|---|---|
+| `orchestrator` | — | Runs the team: plans waves, launches experts in parallel, routes hand-offs, signs off phases |
+| `meta-agent` | — | Builds and maintains the agents and skills themselves |
+| `opencv-js-expert` | — | Pencil/ink/charcoal pipelines in OpenCV.js, slider mapping, Mat hygiene |
+| `webassembly-expert` | — | Loading OpenCV.js, the worker and engine, Wasm memory, watchdog |
+| `indexeddb-expert` | — | Gallery database: schema, migrations, transactions, quota, export |
+| `ui-designer-apple-liquid-glass` | **Sable** | Apple-style Liquid Glass visual design, tokens, `styles.css` |
+| `ux-designer-apple-hig` | **Wren** | Apple HIG-style flows, states, copy, interaction accessibility |
+| `web-platform-engineer` | — | The page: upload, camera, canvas, sliders, gallery, wiring |
+| `netlify-static-deploy-expert` | — | `netlify.toml`, `_headers`, serving opencv.js, live deploy |
+| `qa-test-engineer` | — | Tests, leak/hang/quota/upgrade checks, DevTools recovery guide |
+
+## How the team works
+
+### The orchestrator runs experts in parallel
+- Start the team with **`claude --agent orchestrator`** so the orchestrator is the main thread and can launch the experts (its `tools` list allows exactly these nine subagents). It also works when delegated to from a normal session.
+- The orchestrator splits work into **waves**. Every task in a wave that doesn't depend on another task is launched **at the same time**: several Agent calls in a single message. It waits only between waves.
+- Default full-build waves:
+  1. **A (parallel):** Wren · opencv-js-expert · webassembly-expert · indexeddb-expert · netlify-static-deploy-expert
+  2. **B:** Sable (needs Wren's flows)
+  3. **C:** web-platform-engineer (needs A + B)
+  4. **D (parallel):** qa-test-engineer, with bug fixes routed to owners in parallel
+  5. **E:** netlify-static-deploy-expert deploys → qa-test-engineer smoke-tests the live URL
+
+### Agents hand work to each other through the orchestrator
+- Experts **cannot call each other**: only the orchestrator has the `Agent` tool; every expert has `disallowedTools: Agent`.
+- Every expert finishes every task with a **HANDOFF block** (format in the `technical-writing` skill), saves it to `docs/handoffs/<wave>-<agent>.md`, and returns it to the orchestrator.
+- When a hand-off says `Needs from: <agent> — <request>`, the orchestrator starts that agent with the request, the relevant decisions and file paths. Nothing passes agent-to-agent directly.
+- An agent never edits a file another agent owns; it asks for the change in its hand-off and the orchestrator routes it.
+- The orchestrator records cross-team decisions in `docs/handoffs/decisions.md`.
+
+## Shared contracts (what lets experts build in parallel)
+
+### File ownership
+| Path | Owner |
+|---|---|
+| `index.html`, `src/app.js`, `src/camera.js`, `src/image-input.js` | web-platform-engineer |
+| `src/engine.js`, `src/sketch.worker.js` | webassembly-expert |
+| `src/styles.js` (style functions run in the worker) | opencv-js-expert |
+| `src/db.js` | indexeddb-expert |
+| `src/styles.css`, `docs/design/visual-spec.md` | Sable |
+| `docs/design/flows.md` | Wren |
+| `netlify.toml`, `_headers`, `scripts/fetch-opencv.sh` | netlify-static-deploy-expert |
+| `tests/`, `docs/test-report.md` | qa-test-engineer |
+| `.claude/`, `docs/expert-roster.md`, this file's team section | meta-agent |
+| `README.md`, `docs/final-report.md`, `docs/handoffs/decisions.md` | orchestrator |
+
+### Interfaces
+- **OpenCV path:** `/vendor/opencv-4.13.0/opencv.js`, fetched at Netlify build time (not committed).
+- **Worker messages:** page → `{type:'render', id, style, params:{detail, contrast, mode?}, imageData}`; worker → `{type:'ready'}`, `{type:'fatal', message}`, `{type:'result', id, imageData}`, `{type:'error', id, message}`. Image buffers are transferred.
+- **engine.js:** `engine.ready`, `engine.render(style, params, imageData, {timeoutMs})`, `engine.restart()`.
+- **styles.js:** `self.STYLES = { pencil, ink, charcoal }`, each `(cv, imageData, params) → ImageData`.
+- **db.js:** `saveSketch`, `listSketches`, `getImage`, `renameSketch`, `deleteSketch`, `getSettings`, `setSetting`, `exportAll`, `storageInfo`, `requestPersistence`, `resetAll`.
+- **Sliders:** Detail and Contrast, 0–100, default 50, higher = more.
+- **Images:** preview ≤ 800 px, saved ≤ 2048 px; original JPEG q0.9, sketch PNG, thumb JPEG ~320 px.
+
+## Rules for every agent
+- Delete every `cv.Mat`/`cv.Size`/`MatVector` in a `finally`; no OpenCV on the main thread.
+- Never `await` non-IndexedDB work inside an IndexedDB transaction.
+- No third-party runtime requests; everything is served from the site's own origin.
+- Cite official docs for platform facts; mark anything unverified.
+- Deploying or changing the Netlify site needs the user's go-ahead.
+
+## Running locally
+Serve the repo root over `http://localhost` (for example `npx netlify dev`, which also runs the OpenCV fetch script), never `file://`.
+
+## Notes on the agent files
+- Frontmatter follows the official Claude Code docs: https://code.claude.com/docs/en/sub-agents and https://code.claude.com/docs/en/skills.
+- `netlify-static-deploy-expert` lists `mcp__Netlify__*` in `tools`; that resolves only if a Netlify MCP server named `Netlify` is configured in your Claude Code. Without it, the agent gives manual import steps instead.
