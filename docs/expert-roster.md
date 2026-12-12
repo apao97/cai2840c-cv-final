@@ -1,5 +1,7 @@
 # Expert Roster — Photo-to-Sketch Studio
 
+> **App display name: LensLab Studio** (decision F-D2, Wave F). "Photo-to-Sketch Studio" remains the team and project name in these files. The IndexedDB database stays `sketch-studio`. Wave F added 12 Y2K/Retro filters ([F-contract](handoffs/F-contract.md)); Wave G added Live mode, filter stacks and video recording ([G-contract](handoffs/G-contract.md)). No roles changed. web-platform-engineer also owns `src/style-catalog.js`, `src/zip.js`, `favicon.svg` and `src/recorder.js`.
+
 > **Project decision (fixed):** everything runs in the browser and is deployed on **Netlify as a static site**: no servers, no serverless functions, no API keys. **OpenCV.js** does the computer vision, **WebAssembly** makes it fast and runs inside a **Web Worker**, and **IndexedDB** keeps the scan library (the sketch gallery).
 >
 > This file defines the team of expert agents that will design, build, test and deploy the app. Research behind each role is in docs [01](01-opencv-js-functions-and-loading.md)–[05](05-troubleshooting-hangs.md).
@@ -12,7 +14,7 @@
 |---|---|---|---|---|
 | 1 | `orchestrator` | — | **Required** | Runs the team: turns the brief into a plan, assigns tasks, sets the order of hand-offs, resolves conflicts between experts, and signs off each phase against the acceptance checklist. |
 | 2 | `meta-agent` | — | **Required by brief** | Designs and maintains the agents themselves: writes and tunes each agent's prompt, skills and tool access, checks that no two agents duplicate work, and adds or retires roles when the plan changes. |
-| 3 | `opencv-js-expert` | — | **Required** | Owns the computer vision: the pencil, ink and charcoal pipelines (`cvtColor`, `GaussianBlur`, `bitwise_not`, `divide`, `Canny`, `adaptiveThreshold`), slider-to-parameter mapping, and correct `cv.Mat` creation and deletion. |
+| 3 | `opencv-js-expert` | — | **Required** | Owns the computer vision: the 15 styles (pencil, ink and charcoal sketches plus 12 Y2K/Retro filters) and filter stacks with per-layer strength (`self.applyStack`), slider-to-parameter mapping, and correct `cv.Mat` creation and deletion. |
 | 4 | `webassembly-expert` | — | **Required** | Owns the runtime: loading the pinned OpenCV.js 4.13.0 build, readiness and timeouts, the Web Worker protocol, Wasm memory discipline, and the watchdog that restarts a stuck or out-of-memory worker. |
 | 5 | `indexeddb-expert` | — | **Required** | Owns the scan library: database schema and versioned migrations, atomic save/delete transactions for original and sketch image files, settings and history, storage quota, persistence and export. |
 | 6 | `ui-designer-apple-liquid-glass` | **Sable** | **Required by brief** | Designs the look: an Apple-style Liquid Glass visual language (translucent layered panels, depth, motion, typography, light/dark), delivered as design tokens and CSS that still pass contrast checks. |

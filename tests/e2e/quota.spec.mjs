@@ -10,7 +10,7 @@ test('a tiny storage quota makes Save show a clear quota error', async ({ page, 
   await upload(page, 1600, 1200);
   await waitForChange(page, 0);
   await page.locator('#save').click();
-  await expect(page.locator('.toast--error')).toContainText('Storage is full. Delete or export some sketches.');
+  await expect(page.locator('.toast--error')).toContainText('Storage is full. Delete or export some items from your gallery.');
   await expect(page.locator('.toast--error button', { hasText: 'Open Repair' })).toBeVisible();
   await cdp.send('Storage.overrideQuotaForOrigin', { origin: new URL(page.url()).origin });
 });

@@ -47,6 +47,11 @@
   --focus: #0050a8;           /* ≥ 3:1 against every surface (see spec) */
   --focus-halo: #ffffff;
   --stage-bg: #ffffff;        /* paper behind the sketch: never glass */
+  --stage-bg-photo: #e8e8ed;  /* neutral mat behind colour photos (Y2K/Retro); keeps Polaroid's white border visible */
+
+  /* style chips (Wave F) */
+  --chip-edge-hover: rgb(0 0 0 / 0.22);   /* hover ring; background stays --fill so hint text keeps 4.5:1 */
+  --swatch-edge: inset 0 0 0 0.5px rgb(0 0 0 / 0.18), inset 0 1px 0 rgb(255 255 255 / 0.35);
 
   /* glass material */
   --glass-bg: rgb(255 255 255 / 0.80);
@@ -90,9 +95,13 @@
     --glass-border: rgb(255 255 255 / 0.08);
     --shadow-1: 0 1px 2px rgb(0 0 0 / 0.4), 0 8px 24px rgb(0 0 0 / 0.45);
     --shadow-2: 0 2px 6px rgb(0 0 0 / 0.5), 0 20px 48px rgb(0 0 0 / 0.6);
+    --stage-bg-photo: #2c2c2e;
+    --chip-edge-hover: rgb(255 255 255 / 0.30);
+    --swatch-edge: inset 0 0 0 0.5px rgb(255 255 255 / 0.22), inset 0 1px 0 rgb(255 255 255 / 0.12);
   }
 }
-:root[data-theme="dark"] {
+/* #live (Wave G) always uses the dark tokens, like a camera app: white shutter, dark glass. */
+:root[data-theme="dark"], #live {
   --bg: #000000; --bg-solid: #1c1c1e;
   --bg-blob-1: rgb(10 132 255 / 0.28); --bg-blob-2: rgb(255 159 10 / 0.14); --bg-blob-3: rgb(191 90 242 / 0.20);
   --text: #f5f5f7; --text-2: #c7c7cc; --separator: rgb(84 84 88 / 0.6);
@@ -104,6 +113,9 @@
   --glass-border: rgb(255 255 255 / 0.08);
   --shadow-1: 0 1px 2px rgb(0 0 0 / 0.4), 0 8px 24px rgb(0 0 0 / 0.45);
   --shadow-2: 0 2px 6px rgb(0 0 0 / 0.5), 0 20px 48px rgb(0 0 0 / 0.6);
+  --stage-bg-photo: #2c2c2e;
+  --chip-edge-hover: rgb(255 255 255 / 0.30);
+  --swatch-edge: inset 0 0 0 0.5px rgb(255 255 255 / 0.22), inset 0 1px 0 rgb(255 255 255 / 0.12);
 }
 
 /* ---------- 2. Base ---------- */
@@ -219,7 +231,7 @@ a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
 .icon-wrench::before { content: ""; position: absolute; width: 4px; height: 14px; left: 7px; top: 3px; background: currentColor; border-radius: 2px; transform: rotate(45deg); }
 .icon-wrench::after { content: ""; position: absolute; width: 8px; height: 8px; left: 1px; top: 1px; border: 3px solid currentColor; border-radius: 50%; border-right-color: transparent; }
 
-/* ---------- 6. Segmented control (nav + style picker + ink mode) ---------- */
+/* ---------- 6. Segmented control (nav + #style-group + #style-mode) ---------- */
 .segmented {
   display: inline-flex; padding: 3px; gap: 2px;
   border-radius: var(--radius-pill); background: var(--fill);
@@ -249,6 +261,210 @@ a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
 }
 .segmented__option input:focus-visible + label { outline: 3px solid var(--focus); outline-offset: 2px; box-shadow: 0 0 0 2px var(--focus-halo); }
 .segmented__option input:disabled + label { opacity: 0.45; cursor: not-allowed; }
+
+/* ---------- 6b. Style chips (Wave F): #style-picker.chip-grid > .chip ----------
+ * Markup (contract §4): <div class="chip"><input type="radio" name="style" id="style-<id>">
+ *   <label for="style-<id>"><span class="chip__swatch chip__swatch--<id>"></span>
+ *   <span class="chip__name">Label</span></label></div>
+ * The radio sits invisibly over the label (same pattern as .segmented__option), so
+ * native arrow-key radio behaviour and focus stay intact.
+ * Checked = 2 px --text border + checkmark badge + bold name (never colour alone).
+ * Hover = border only; the chip background stays --fill so hint text keeps ≥ 4.5:1.
+ */
+/* Columns: always 3; 2 when the panel's content box is < 268 px (3 × 84 px + 2 gaps).
+ * Rows: every chip is at least --chip-h tall (fits a two-line name such as "Cross-process"),
+ * so chips are the same height in every group. In the stacked layout (≤ 860 px) the grid also
+ * reserves the tallest group's rows, so switching groups never changes the page height and the
+ * canvas above can't be moved by scroll clamping. On desktop the canvas is in its own column and
+ * cannot move, so no space is reserved there (no blank row under the 3 Sketch chips). */
+.controls { container: style-controls / inline-size; }
+.chip-grid {
+  --chip-h: 96px;
+  display: grid; gap: var(--sp-2);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-auto-rows: minmax(var(--chip-h), auto);
+  margin: 0; padding: 0; border: 0; min-width: 0;
+}
+@container style-controls (max-width: 267.98px) {
+  .chip-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 860px) {
+  .chip-grid { grid-template-rows: repeat(2, minmax(var(--chip-h), auto)); }           /* 6 chips = 2 rows of 3 */
+  @container style-controls (max-width: 267.98px) {
+    .chip-grid { grid-template-rows: repeat(3, minmax(var(--chip-h), auto)); }         /* 6 chips = 3 rows of 2 */
+  }
+}
+.chip-grid legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+.chip { position: relative; display: grid; min-width: 0; animation: chip-in 180ms ease-out; }
+.chip input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; margin: 0; cursor: pointer; z-index: 1; }
+.chip label {
+  display: grid; grid-template-rows: auto 1fr; justify-items: stretch; align-content: start; gap: 6px;
+  height: 100%; min-height: var(--hit); min-width: var(--hit);
+  padding: 6px 6px 8px;
+  border: 2px solid transparent;            /* reserved so the checked border causes no layout shift */
+  border-radius: var(--radius-m);
+  background: var(--fill);
+  color: var(--text);
+  cursor: pointer; user-select: none; -webkit-user-select: none;
+  transition: border-color var(--dur-fast) ease, background-color var(--dur-fast) ease, transform var(--dur-fast) var(--ease-spring);
+}
+.chip__swatch {
+  position: relative; display: block; height: 40px; border-radius: var(--radius-s);
+  background-color: #8e8e93;               /* fallback if a gradient fails */
+  box-shadow: var(--swatch-edge);
+  forced-color-adjust: none;                /* previews are pictures; keep them in forced-colours mode */
+  transition: transform var(--dur-fast) var(--ease-spring);
+}
+.chip__name {
+  align-self: center;
+  font: 500 var(--fs-caption)/1.2 var(--font); text-align: center;
+  overflow-wrap: anywhere; hyphens: manual; /* "Cross-process" breaks at its hyphen */
+}
+/* Per-chip hint: screen-reader only (radio's aria-describedby target, flows.md §2.4). */
+.chip__hint, .visually-hidden {
+  position: absolute !important; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
+/* Visible hint for the checked style, one line under the grid (#style-hint, aria-hidden).
+ * Fixed one-line height so changing hints never moves the controls below. */
+#style-hint, .chip-grid__hint {
+  margin: 0; font: 400 var(--fs-caption)/1.25 var(--font); color: var(--text-2);
+  height: 1.25em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+
+@media (hover: hover) {
+  .chip input:not(:disabled):hover + label { border-color: var(--chip-edge-hover); }
+  .chip input:not(:disabled):hover + label .chip__swatch { transform: translateY(-1px); }
+}
+.chip input:not(:disabled):active + label { transform: scale(0.97); }
+
+/* Checked */
+.chip input:checked + label { background: var(--bg-solid); border-color: var(--text); box-shadow: 0 1px 3px rgb(0 0 0 / 0.12); }
+.chip input:checked + label .chip__name { font-weight: 700; }
+.chip input:checked + label .chip__swatch::before {     /* badge disc */
+  content: ""; position: absolute; top: -5px; right: -5px; width: 20px; height: 20px; border-radius: 50%;
+  background: var(--text); box-shadow: 0 0 0 2px var(--bg-solid), 0 1px 3px rgb(0 0 0 / 0.3);
+}
+.chip input:checked + label .chip__swatch::after {      /* tick */
+  content: ""; position: absolute; top: 1px; right: 1px; width: 8px; height: 4px;
+  border-left: 2px solid var(--bg-solid); border-bottom: 2px solid var(--bg-solid);
+  transform: translate(-1px, 2px) rotate(-45deg);
+}
+
+/* Focus (keyboard): ring on the label, halo separates it from the checked border */
+.chip input:focus-visible + label { outline: 3px solid var(--focus); outline-offset: 2px; box-shadow: 0 0 0 2px var(--focus-halo); }
+
+/* Disabled (single chip or the whole fieldset[disabled]) */
+.chip input:disabled { cursor: not-allowed; }
+.chip input:disabled + label { opacity: 0.45; cursor: not-allowed; }
+
+@keyframes chip-in { from { opacity: 0; } to { opacity: 1; } }
+
+/* Mode toggle (#style-mode): the generic 2-option .segmented, full panel width (see §9 .controls .segmented).
+ * Stacked layout only: a hidden toggle keeps its slot (visibility:hidden also removes it from the tab
+ * order and the accessibility tree), so Ink/Digicam ↔ other styles never changes the page height. */
+@media (max-width: 860px) {
+  #style-mode[hidden] { display: inline-flex !important; visibility: hidden; }
+  /* BUG F-02: the mode helper line must keep its slot too (it may be empty while hidden),
+   * and it is pinned to one line so "Clean outlines only" vs "Adds an orange date in the corner"
+   * can't change the height either. Full text is still the fieldset's aria-describedby. */
+  #style-mode-help {
+    height: 1.47em; margin: 0;              /* one caption line at the body line-height */
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  #style-mode-help[hidden] { display: block !important; visibility: hidden; }
+}
+
+/* ---------- 6c. Style swatches: CSS-only previews, fixed colours (they are pictures, same in light and dark) ---------- */
+/* Sketch */
+.chip__swatch--pencil {
+  background:
+    repeating-linear-gradient(135deg, rgb(60 60 67 / 0.55) 0 1px, transparent 1px 5px),
+    linear-gradient(90deg, #fbfbfd 0 35%, rgb(255 255 255 / 0) 100%),
+    linear-gradient(160deg, #f5f5f7, #c7c7cc);
+}
+.chip__swatch--ink {
+  background:
+    radial-gradient(circle at 30% 58%, transparent 0 8px, #111 8px 10px, transparent 10.5px),
+    linear-gradient(155deg, transparent 0 52%, #111 52% 56%, transparent 56%),
+    linear-gradient(25deg, transparent 0 70%, #111 70% 72%, transparent 72%),
+    #ffffff;
+}
+.chip__swatch--charcoal {
+  background:
+    radial-gradient(ellipse 45% 70% at 28% 40%, rgb(236 234 228 / 0.85) 0 25%, transparent 70%),
+    repeating-linear-gradient(100deg, rgb(0 0 0 / 0.28) 0 2px, transparent 2px 6px),
+    linear-gradient(135deg, #48484a, #8e8e93 60%, #3a3a3c);
+}
+/* Y2K */
+.chip__swatch--digicam {                 /* warm CCD glow + orange date stamp bottom-right */
+  background:
+    linear-gradient(#ff8a1f, #ff8a1f) right 6px bottom 5px / 24px 4px no-repeat,
+    radial-gradient(circle at 34% 36%, #fffbe8 0 14%, rgb(255 244 214 / 0) 55%),
+    linear-gradient(160deg, #ffe0ad, #f2a65a 58%, #b8653a);
+}
+.chip__swatch--flash {                   /* hot centre, hard falloff */
+  background: radial-gradient(ellipse 60% 85% at 50% 45%, #ffffff 0 14%, #f4cdbd 32%, #6b4640 62%, #0d0d0d 100%);
+}
+.chip__swatch--webcam {                  /* big muted blocks, washed out */
+  background:
+    linear-gradient(rgb(255 255 255 / 0.22), rgb(255 255 255 / 0.22)),
+    repeating-conic-gradient(rgb(0 0 0 / 0.14) 0 25%, transparent 0 50%) 0 0 / 14px 14px,
+    linear-gradient(90deg, #6f7d8c, #9c9a86 50%, #b8a99a);
+}
+.chip__swatch--glow {                    /* dreamy pink–lavender bloom */
+  background:
+    radial-gradient(circle at 30% 40%, #ffffff 0 10%, rgb(255 255 255 / 0) 45%),
+    radial-gradient(circle at 76% 62%, #ffe3f3 0 16%, rgb(255 227 243 / 0) 55%),
+    linear-gradient(135deg, #f7b6d9, #c9b6f7);
+}
+.chip__swatch--glitch {                  /* red/blue split + scan lines on dark */
+  background:
+    repeating-linear-gradient(0deg, rgb(0 0 0 / 0.30) 0 1px, transparent 1px 3px),
+    linear-gradient(90deg, transparent 0 30%, #ff2d55 30% 37%, transparent 37%) 0 4px / 100% 22px no-repeat,
+    linear-gradient(90deg, transparent 0 36%, #00c7ff 36% 43%, transparent 43%) 0 16px / 100% 22px no-repeat,
+    linear-gradient(90deg, transparent 0 58%, #f2f2f7 58% 74%, transparent 74%) 0 10px / 100% 14px no-repeat,
+    linear-gradient(#2c2c2e, #48484a);
+}
+.chip__swatch--crossprocess {            /* cyan-green shadows, yellow highlights */
+  background: linear-gradient(135deg, #0e4744 0%, #2c9f8c 38%, #cfe25a 74%, #fff6a3 100%);
+}
+/* Retro */
+.chip__swatch--polaroid {                /* white frame, thicker bottom, faded warm picture */
+  background:
+    linear-gradient(160deg, #ecd0ad, #c49a76 70%, #a77f63) 50% 4px / calc(100% - 10px) calc(100% - 15px) no-repeat,
+    #fbfaf6;
+  box-shadow: var(--swatch-edge), 0 1px 2px rgb(0 0 0 / 0.18);
+}
+.chip__swatch--sepia {                   /* sepia, scratch, vignette */
+  background:
+    linear-gradient(100deg, transparent 0 62%, rgb(255 248 230 / 0.75) 62% 63%, transparent 63%),
+    radial-gradient(ellipse at center, transparent 40%, rgb(60 35 15 / 0.6) 100%),
+    linear-gradient(135deg, #ead6b2, #a97c50);
+}
+.chip__swatch--vhs {                     /* sunset colours, scan lines, tracking band */
+  background:
+    linear-gradient(transparent 0 68%, rgb(255 255 255 / 0.55) 68% 75%, transparent 75%),
+    repeating-linear-gradient(0deg, rgb(0 0 0 / 0.22) 0 1px, transparent 1px 3px),
+    linear-gradient(90deg, #3b2a6b, #b23a7a 45%, #f08a3c);
+}
+.chip__swatch--pixel {                   /* 8 px blocks in four saturated colours */
+  background: repeating-conic-gradient(#34c759 0 25%, #0a84ff 0 50%, #ffcc00 0 75%, #ff3b30 0 100%) 0 0 / 16px 16px;
+}
+.chip__swatch--halftone {                /* pop-art dots fading out = size by darkness */
+  background:
+    linear-gradient(90deg, #ffe066 0 8%, rgb(255 224 102 / 0) 70%),
+    radial-gradient(circle, #1d1d1f 0 36%, transparent 40%) 0 0 / 7px 7px,
+    radial-gradient(circle, #1d1d1f 0 36%, transparent 40%) 3.5px 3.5px / 7px 7px,
+    linear-gradient(90deg, #ffe066, #ff8f6b);
+}
+.chip__swatch--noir {                    /* hard light, venetian-blind shadows, grain */
+  background:
+    repeating-conic-gradient(rgb(255 255 255 / 0.07) 0 25%, transparent 0 50%) 0 0 / 2px 2px,
+    repeating-linear-gradient(165deg, transparent 0 5px, rgb(0 0 0 / 0.5) 5px 8px),
+    radial-gradient(ellipse at 38% 35%, #f2f2f2 0 12%, #6e6e6e 38%, #0d0d0d 78%);
+}
+
 .badge {
   min-width: 20px; height: 20px; padding: 0 6px; border-radius: 10px;
   font: 600 var(--fs-caption)/20px var(--font); background: var(--fill-strong); color: var(--text);
@@ -285,7 +501,8 @@ a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
 .dropzone--over { outline: 3px dashed var(--focus); outline-offset: 6px; }
 
 /* ---------- 9. Studio ---------- */
-.studio { display: grid; gap: var(--sp-5); grid-template-columns: minmax(0, 1fr) 340px; align-items: start; }
+/* Side pane 380 px (was 340) so the style grid gets three ~100 px chips per row (Wave F). */
+.studio { display: grid; gap: var(--sp-5); grid-template-columns: minmax(0, 1fr) 380px; align-items: start; }
 @media (max-width: 860px) { .studio { grid-template-columns: 1fr; } }
 .stage {
   position: relative; display: grid; place-items: center;
@@ -295,6 +512,8 @@ a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
   box-shadow: var(--shadow-1), inset 0 0 0 1px var(--separator);
   overflow: hidden;
 }
+/* Colour photo styles (Y2K, Retro): neutral mat instead of white paper. Still opaque, never glass. */
+.stage--photo { background: var(--stage-bg-photo); transition: background-color var(--dur-panel) ease; }
 .stage canvas { max-height: 70vh; width: auto; height: auto; border-radius: var(--radius-s); }
 .stage__chip {
   position: absolute; top: var(--sp-3); right: var(--sp-3);
@@ -313,7 +532,8 @@ a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
 /* Slider */
 .field { display: grid; gap: 6px; }
 .field__head { display: flex; justify-content: space-between; align-items: baseline; }
-.field__head label { font-weight: 600; }
+.field__head label,
+#detail-label, #contrast-label { font-weight: 600; overflow-wrap: anywhere; } /* per-style names: "Pixel size", "Blockiness" */
 .field__head output { font-variant-numeric: tabular-nums; color: var(--text-2); min-width: 3ch; text-align: right; }
 .field__help { font-size: var(--fs-caption); color: var(--text-2); }
 input[type="range"] {
@@ -429,18 +649,434 @@ dialog[open] { animation: sheet-in var(--dur-panel) var(--ease-spring); }
 .toast--error .toast__text::before { content: "! "; font-weight: 800; }
 @keyframes toast-in { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: none; } }
 
+/* ---------- 12b. Layers (Wave G) ----------
+ * Markup (G-contract §5 + three proposed additions marked *):
+ *   <div class="layer-bar">*                         tray + Add, one row (Live) or column (Studio)
+ *     <ol class="layer-tray">                        layer 0 (applied first) … layer 2
+ *       <li class="layer-pill [is-selected]">
+ *         <button class="layer-pill__select"* aria-pressed>
+ *           <span class="layer-pill__name">VHS</span><span class="layer-pill__strength">70 %</span></button>
+ *         <div class="layer-pill__actions"><button aria-label="Move VHS up">…</button> ×3</div>
+ *       </li></ol>
+ *     <button class="layer-add">Add filter</button>  outside the <ol> so the list counts only layers
+ *   </div>
+ * Every pill has a fixed size, so adding/removing never changes the tray's height.
+ * Selected = solid tile + 2 px --text border + inverted number badge + bold name (not colour alone).
+ * Hover never changes the pill background (keeps --text-2 strength text ≥ 4.5:1 on dark glass).
+ */
+.layer-bar { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; }
+.layer-tray {
+  --layer-row: 52px;                                 /* 44 px target + 2 px padding + 2 px border, top and bottom */
+  list-style: none; margin: 0; padding: 0; min-width: 0;
+  display: flex; gap: var(--sp-2);
+  counter-reset: layer;
+}
+.layer-pill[style*="counter-set"] { counter-increment: none; }  /* app.js sets the stack number explicitly (Studio lists top first) */
+.layer-pill {
+  counter-increment: layer;
+  position: relative; display: grid; gap: 2px; min-width: 0;
+  padding: 2px; border: 2px solid transparent;      /* reserved: selecting causes no layout shift */
+  border-radius: var(--radius-m);
+  background: var(--fill); color: var(--text);
+  animation: pill-in 180ms ease-out;
+}
+.layer-pill__select {
+  -webkit-appearance: none; appearance: none; border: 0; background: transparent; color: inherit; font: inherit;
+  display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--sp-2); align-items: center; align-content: center;
+  min-height: var(--hit); min-width: var(--hit); padding: 2px var(--sp-2);
+  border-radius: calc(var(--radius-m) - 4px); text-align: left; cursor: pointer;
+  transition: transform var(--dur-fast) var(--ease-spring);
+}
+.layer-pill__select::before {                       /* stack position 1–3; hidden from AT (the list already says "1 of 3") */
+  content: counter(layer); content: counter(layer) / "";
+  grid-row: 1 / span 2; width: 22px; height: 22px; border-radius: 50%;
+  display: grid; place-items: center;
+  font: 700 var(--fs-caption)/1 var(--font); font-variant-numeric: tabular-nums;
+  background: var(--fill-strong); color: var(--text);
+}
+.layer-pill__name { grid-column: 2; font: 500 var(--fs-footnote)/1.2 var(--font); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.layer-pill__strength { grid-column: 2; font: 400 var(--fs-caption)/1.2 var(--font); color: var(--text-2); font-variant-numeric: tabular-nums; }
+.layer-pill__actions { display: flex; justify-content: space-between; gap: 2px; }
+.layer-pill__actions button {
+  -webkit-appearance: none; appearance: none; border: 0; background: transparent; color: var(--text);
+  display: inline-grid; place-items: center; min-width: var(--hit); min-height: var(--hit); padding: 0;
+  border-radius: var(--radius-s); font: 600 var(--fs-body)/1 var(--font); cursor: pointer;
+  transition: background-color var(--dur-fast) ease, transform var(--dur-fast) var(--ease-spring);
+}
+@media (hover: hover) {
+  .layer-pill__actions button:not(:disabled):not([aria-disabled="true"]):hover { background: var(--fill-strong); }
+  .layer-pill:not(.is-selected):has(> .layer-pill__select:hover) { border-color: var(--chip-edge-hover); }
+}
+.layer-pill__select:active, .layer-pill__actions button:not(:disabled):active { transform: scale(0.96); }
+.layer-pill__actions button:disabled,
+.layer-pill__actions button[aria-disabled="true"] { opacity: 0.45; cursor: not-allowed; }  /* e.g. Move up on the top layer, Polaroid pinned on top */
+
+/* Selected */
+.layer-pill.is-selected { background: var(--bg-solid); border-color: var(--text); box-shadow: 0 1px 3px rgb(0 0 0 / 0.14); }
+.layer-pill.is-selected .layer-pill__name { font-weight: 700; }
+.layer-pill.is-selected .layer-pill__select::before { background: var(--text); color: var(--bg-solid); }
+
+/* Add filter (dashed "empty slot" look); max reached = disabled, solid edge */
+.layer-add {
+  -webkit-appearance: none; appearance: none; flex: none;
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  min-height: var(--hit); min-width: var(--hit); padding: 0 var(--sp-3);
+  border: 1.5px dashed var(--text-2); border-radius: var(--radius-m);
+  background: transparent; color: var(--text);
+  font: 600 var(--fs-footnote)/1.2 var(--font); text-align: center; cursor: pointer;
+  transition: background-color var(--dur-fast) ease, transform var(--dur-fast) var(--ease-spring);
+}
+.layer-add::before { content: "+"; content: "+" / ""; font: 400 1.375rem/1 var(--font); }
+@media (hover: hover) { .layer-add:not(:disabled):not([aria-disabled="true"]):hover { background: var(--fill); } }
+.layer-add:not(:disabled):not([aria-disabled="true"]):active { transform: scale(0.96); }
+.layer-add:disabled, .layer-add[aria-disabled="true"] { opacity: 0.45; border-style: solid; cursor: not-allowed; }
+
+@keyframes pill-in { from { opacity: 0; } to { opacity: 1; } }
+
+/* Original CSS icons for the pill actions (use the direction that matches the layout, see visual-spec §4.4) */
+.icon-chevron { display: inline-block; width: 10px; height: 10px; border-left: 2.5px solid currentColor; border-top: 2.5px solid currentColor; border-radius: 1px; transform: translateY(2px) rotate(45deg); }
+.icon-chevron--down  { transform: translateY(-2px) rotate(225deg); }
+.icon-chevron--left  { transform: translateX(2px) rotate(-45deg); }
+.icon-chevron--right { transform: translateX(-2px) rotate(135deg); }
+.icon-close { position: relative; display: inline-block; width: 14px; height: 14px; }
+.icon-close::before, .icon-close::after { content: ""; position: absolute; left: 6px; top: -1px; width: 2.5px; height: 16px; border-radius: 1px; background: currentColor; transform: rotate(45deg); }
+.icon-close::after { transform: rotate(-45deg); }
+.icon-flip { position: relative; display: inline-block; width: 20px; height: 20px; border: 2.5px solid currentColor; border-radius: 50%; border-right-color: transparent; }
+.icon-flip::after { content: ""; position: absolute; right: -6px; top: 1px; border: 5px solid transparent; border-top: 6px solid currentColor; border-bottom: 0; }
+
+/* Studio variant: a vertical list above the sliders, inside the glass .controls panel (no extra glass). */
+.controls .layer-bar { flex-direction: column; align-items: stretch; }
+.controls .layer-tray { flex-direction: column; }
+.controls .layer-pill { grid-template-columns: minmax(0, 1fr) auto; align-items: center; height: var(--layer-row); }
+.controls .layer-add { align-self: flex-start; }
+@media (max-width: 860px) {
+  /* Stacked layout: reserve 3 rows so adding/removing a layer never changes the page height (see F-02). */
+  .controls .layer-tray { min-height: calc(3 * var(--layer-row) + 2 * var(--sp-2)); }
+}
+
+/* ---------- 12c. Live camera (Wave G): #live ----------
+ * Full-bleed, opaque black stage; Liquid Glass overlays float on it. Grid areas keep every overlay in its
+ * own slot, so nothing overlaps and the camera canvas (absolutely positioned) never moves.
+ * Proposed additions: .live__sheet (selected-layer controls) and .layer-bar (see 12b).
+ */
+html:has(#live:not([hidden])) { overflow: hidden; }   /* no page scroll behind the camera */
+#live {
+  position: fixed; inset: 0; z-index: 40;            /* above the toolbar (20), below toasts (50) and dialogs */
+  display: grid;
+  /* Phone: mode switch sits above the shutter (camera-app pattern) so the bottom row never overflows at 320 px.
+   * The timer row is empty (0 px) unless recording; it only shrinks the empty 1fr row, nothing visible moves. */
+  grid-template-columns: minmax(var(--hit), 1fr) auto minmax(var(--hit), 1fr);
+  grid-template-rows: auto auto minmax(0, 1fr) auto auto auto auto;
+  grid-template-areas:
+    "exit    status  flip"
+    ".       timer   ."
+    ".       .       ."
+    "sheet   sheet   sheet"
+    "bar     bar     bar"
+    "mode    mode    mode"
+    ".       shutter sound";
+  gap: var(--sp-2) var(--sp-3);
+  padding:
+    max(var(--sp-3), env(safe-area-inset-top))
+    max(var(--sp-3), env(safe-area-inset-right))
+    max(var(--sp-3), env(safe-area-inset-bottom))
+    max(var(--sp-3), env(safe-area-inset-left));
+  background: #000; color: var(--text); color-scheme: dark;
+  overflow: hidden;
+  animation: live-in var(--dur-panel) ease-out;
+}
+@keyframes live-in { from { opacity: 0; } to { opacity: 1; } }
+/* The stage makes no stacking context (z-index: auto), so the camera message (z 2) can rise above the
+ * overlays (z 1) while the canvas (z 0) stays below them. */
+.live__stage { position: absolute; inset: 0; z-index: auto; display: grid; place-items: center; background: #000; overflow: hidden; }
+.live__stage > canvas, .live__stage > .live__message { grid-area: 1 / 1; }
+.live__stage canvas { position: relative; z-index: 0; width: 100%; height: 100%; max-width: none; object-fit: contain; }  /* contain: what you see is what the shutter saves; mirroring is app.js's inline transform */
+#live > :not(.live__stage) { position: relative; z-index: 1; min-width: 0; }
+
+/* Glass material for every Live overlay (same tokens as .glass, dark) */
+.live__exit, .live__flip, .live__status, .live__sheet, #live .layer-bar, .shutter {
+  background: var(--glass-bg);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  box-shadow: var(--glass-edge), var(--shadow-1);
+  border: 0.5px solid var(--glass-border);
+}
+.live__exit, .live__flip {
+  -webkit-appearance: none; appearance: none;
+  display: inline-flex; align-items: center; justify-content: center; gap: var(--sp-2);
+  min-height: var(--hit); min-width: var(--hit); padding: 0 var(--sp-4);
+  border-radius: var(--radius-pill); color: var(--text);
+  font: 600 var(--fs-body)/1 var(--font); cursor: pointer;
+  transition: background-color var(--dur-fast) ease, transform var(--dur-fast) var(--ease-spring);
+}
+.live__exit { grid-area: exit; justify-self: start; align-self: start; font-size: var(--fs-footnote); padding: 0 var(--sp-3); }
+.live__flip { grid-area: flip; justify-self: end; align-self: start; width: var(--hit); padding: 0; border-radius: 50%; }
+@media (hover: hover) { .live__exit:hover, .live__flip:hover { background: var(--glass-bg-strong); } }
+.live__exit:active, .live__flip:active { transform: scale(0.96); }
+.live__flip:disabled { opacity: 0.45; cursor: not-allowed; transform: none; }
+.live__status {
+  grid-area: status; justify-self: center; align-self: start; max-width: min(100%, 40vw);   /* wraps instead of squeezing Exit/Flip */
+  margin: 0; min-height: 32px; padding: 6px var(--sp-3); border-radius: var(--radius-pill);
+  font: 600 var(--fs-caption)/20px var(--font); text-align: center; color: var(--text);
+}
+.live__status:empty { visibility: hidden; }            /* no empty glass blob */
+.live__sheet {
+  grid-area: sheet; display: grid; gap: var(--sp-3); align-self: end;
+  padding: var(--sp-4); border-radius: var(--radius-l);
+  /* Collapsed (group switch + chip strip + Adjust) needs 214 px; 30dvh alone is only 200 px on a 667 px phone. */
+  max-height: max(30vh, 216px); max-height: max(30dvh, 216px); overflow: auto; overscroll-behavior: contain;
+}
+/* Adjust open on a phone: the sheet may grow upward (everything below is bottom-anchored, so nothing moves). */
+.live__sheet:has(.live__adjust[aria-expanded="true"]) { max-height: 55vh; max-height: 55dvh; }
+.live__sheet .segmented { width: 100%; }
+.live__sheet .segmented__option { flex: 1; }
+.live__sheet .segmented__option label { width: 100%; }
+#live .layer-bar {
+  grid-area: bar; justify-self: start; max-width: 100%;   /* start-aligned: adding a layer never slides the existing pills */
+  padding: var(--sp-1); border-radius: calc(var(--radius-m) + 8px);
+}
+#live .layer-tray {
+  overflow-x: auto; overscroll-behavior-x: contain; scroll-snap-type: x proximity; scrollbar-width: thin;
+  padding: 6px;                                        /* room for focus rings inside the scroller */
+}
+/* Fixed 148 × 98 px whether or not the pill is selected: actions show only on the selected pill
+ * (G-D5), and an unselected pill's select button fills the whole tile, so selection never resizes anything. */
+#live .layer-pill {
+  flex: none; width: 148px; height: 98px;              /* 2+2 border, 2+2 padding, 44 select, 2 gap, 44 actions */
+  grid-template-rows: minmax(var(--hit), 1fr) auto; scroll-snap-align: start;
+}
+#live .layer-pill__actions { justify-content: center; }   /* only valid moves are rendered: 1–3 buttons */
+#live .layer-add { flex-direction: column; gap: 2px; align-self: stretch; width: 76px; margin: 6px 6px 6px 0; }
+
+/* Shutter: dark glass ring + white disc, 76 px */
+.shutter {
+  grid-area: shutter; justify-self: center;
+  -webkit-appearance: none; appearance: none; position: relative;
+  width: 76px; height: 76px; padding: 0; border-radius: 50%; cursor: pointer;
+}
+.shutter::before {
+  content: ""; position: absolute; inset: 8px; border-radius: 50%;
+  background: #ffffff; box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.15), 0 1px 3px rgb(0 0 0 / 0.35);
+  transition: transform var(--dur-fast) var(--ease-spring), opacity var(--dur-fast) ease;
+}
+.shutter:not(:disabled):active::before { transform: scale(0.88); }
+.shutter[aria-busy="true"]::before { opacity: 0.6; }
+.shutter:disabled, .shutter[aria-disabled="true"] { cursor: not-allowed; }
+.shutter:disabled::before, .shutter[aria-disabled="true"]::before { opacity: 0.45; }
+.shutter:focus-visible { outline-offset: 4px; }
+
+/* ---- Video (G-contract §8) ---- */
+/* Photo / Video switch: the .segmented control on glass (plain --fill would sit on raw video) */
+#live .capture-mode {
+  grid-area: mode; justify-self: center;
+  background: var(--glass-bg);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  box-shadow: var(--glass-edge), var(--shadow-1); border: 0.5px solid var(--glass-border);
+}
+#live .capture-mode .segmented__option label { padding: 0 var(--sp-3); }
+
+/* Sound toggle: 44 px round glass button, <button aria-pressed>. Off = speaker with a slash; on = solid tile + border. */
+.live__sound {
+  grid-area: sound; justify-self: center; align-self: center;
+  -webkit-appearance: none; appearance: none;
+  display: inline-grid; place-items: center; width: var(--hit); height: var(--hit); padding: 0;
+  border-radius: 50%; color: var(--text); cursor: pointer;
+  background: var(--glass-bg);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  box-shadow: var(--glass-edge), var(--shadow-1); border: 2px solid transparent;
+  transition: background-color var(--dur-fast) ease, transform var(--dur-fast) var(--ease-spring);
+}
+.live__sound[aria-pressed="true"] { background: var(--bg-solid); border-color: var(--text); }
+.live__sound:active { transform: scale(0.96); }
+.live__sound:disabled, .live__sound[aria-disabled="true"] { opacity: 0.45; cursor: not-allowed; transform: none; }
+.icon-sound { position: relative; display: inline-block; width: 20px; height: 18px; }
+.icon-sound::before {                                    /* speaker */
+  content: ""; position: absolute; left: 0; top: 4px; width: 12px; height: 10px; background: currentColor;
+  clip-path: polygon(0 25%, 35% 25%, 100% -30%, 100% 130%, 35% 75%, 0 75%);
+}
+.icon-sound::after {                                     /* sound wave (on) */
+  content: ""; position: absolute; right: 0; top: 3px; width: 6px; height: 12px;
+  border: 2px solid currentColor; border-left: 0; border-radius: 0 8px 8px 0;
+}
+.live__sound[aria-pressed="false"] .icon-sound::after {  /* off: wave becomes a slash across the speaker */
+  right: 3px; top: -1px; width: 2.5px; height: 22px; border: 0; border-radius: 1px; background: currentColor; transform: rotate(-40deg);
+}
+
+/* Shutter in Video mode: red disc inside a white ring (white ring vs glass 9.6:1; red alone would be 2.7:1, under the 3:1 UI minimum) */
+.shutter--video::before { inset: 9px; background: #ff3b30; box-shadow: 0 0 0 3px #ffffff, 0 1px 3px rgb(0 0 0 / 0.35); }
+/* Recording: the disc morphs into a rounded stop square (shape change, not only colour) */
+.shutter.is-recording::before { inset: 25px; border-radius: 6px; }
+.shutter.is-recording:not(:disabled):active::before { transform: scale(0.9); }
+.shutter--video::before { transition: inset var(--dur-panel) var(--ease-spring), border-radius var(--dur-panel) var(--ease-spring), transform var(--dur-fast) var(--ease-spring); }
+
+/* Recording timer: glass pill, red dot + mm:ss */
+.rec-timer {
+  grid-area: timer; justify-self: center; align-self: start;
+  display: inline-flex; align-items: center; gap: var(--sp-2);
+  min-height: 32px; margin: 0; padding: 0 var(--sp-3); border-radius: var(--radius-pill);
+  font: 600 var(--fs-footnote)/1 var(--font); font-variant-numeric: tabular-nums; color: var(--text);
+  background: var(--glass-bg);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  box-shadow: var(--glass-edge), var(--shadow-1); border: 0.5px solid var(--glass-border);
+}
+.rec-timer::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: #ff453a; flex: none; animation: rec-pulse 1.2s ease-in-out infinite; }
+@keyframes rec-pulse { 50% { opacity: 0.25; } }          /* ends at full opacity, so a cut-short animation stays visible */
+
+/* Wide screens, and short landscape phones: controls sheet becomes a right-hand column, one bottom row */
+@media (min-width: 861px), (orientation: landscape) and (max-height: 520px) {
+  #live {
+    grid-template-columns: minmax(var(--hit), auto) minmax(0, 1fr) minmax(280px, 360px);
+    grid-template-rows: auto auto minmax(0, 1fr) auto auto;
+    grid-template-areas:
+      "exit    status  flip"
+      ".       timer   sheet"
+      ".       .       sheet"
+      "bar     bar     sheet"
+      "mode    shutter sound";
+  }
+  #live .live__sheet { align-self: start; max-height: 100%; }   /* #id beats the phone :has() rule */
+  #live .capture-mode { justify-self: start; align-self: center; }
+  .live__sound { justify-self: start; }
+}
+@media (orientation: landscape) and (max-height: 520px) {
+  #live { grid-template-columns: minmax(var(--hit), auto) minmax(0, 1fr) minmax(240px, 300px); }
+}
+
+/* ---- Clip review sheet: dialog.sheet.glass.clip-review > video + footer (Save to Gallery · Download · Discard) ---- */
+.clip-review video {
+  display: block; width: 100%; max-height: 56vh; max-height: 56dvh;
+  border-radius: var(--radius-m); background: #000; object-fit: contain;
+}
+.clip-review .sheet__footer { padding-bottom: max(var(--sp-5), env(safe-area-inset-bottom)); }
+
+/* ---- Gallery video cards: button.card.card--video > img.card__img + .card__play + .card__duration ---- */
+.card--video { position: relative; }
+.card__play, .card__duration {
+  position: absolute; pointer-events: none;
+  background: rgb(0 0 0 / 0.62); color: #ffffff;      /* white on 62 % black over a white thumb = 6.2:1 */
+  -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px);
+}
+.card__play {
+  top: var(--sp-2); left: var(--sp-2); width: 32px; height: 32px; border-radius: 50%;
+  display: grid; place-items: center;
+}
+.card__play::before { content: ""; margin-left: 3px; border-left: 11px solid currentColor; border-top: 7px solid transparent; border-bottom: 7px solid transparent; }
+.card__duration {
+  top: var(--sp-2); right: var(--sp-2);
+  padding: 3px 8px; border-radius: var(--radius-pill);
+  font: 600 var(--fs-caption)/1.2 var(--font); font-variant-numeric: tabular-nums;
+}
+@supports (top: 1cqw) {                                    /* duration at the thumbnail's bottom-right (thumb is 4:3) */
+  .card--video { container-type: inline-size; }
+  .card__duration { top: calc(75cqw - var(--sp-2) - 1.2em - 6px); }
+}
+
+/* ---------- 12d. Live follow-up (Wave G, built to docs/handoffs/G-web-platform-engineer.md "Exact DOM") ---------- */
+
+/* Camera-state message (#live-message.live__message.glass inside .live__stage).
+ * Top-aligned under the Exit row rather than centred, so it doesn't land on the bottom controls on short
+ * phones; z-index 2 puts it above the overlays if it ever overlaps (message over bar = 2 glass layers max).
+ * On wide screens it is centred in the area left of the sheet column. */
+.live__message {
+  position: relative; z-index: 2; align-self: start; justify-self: center;
+  width: min(420px, calc(100% - 2 * max(var(--sp-4), env(safe-area-inset-left))));
+  margin-top: calc(max(var(--sp-3), env(safe-area-inset-top)) + var(--hit) + var(--sp-5));
+  display: grid; gap: var(--sp-4); padding: var(--sp-5);
+  text-align: center; color: var(--text);
+  box-shadow: var(--glass-edge), var(--shadow-2);
+}
+.live__message-text { font: 500 var(--fs-body)/1.4 var(--font); }
+.live__message .controls__row { justify-content: center; }
+@media (min-width: 861px) {
+  .live__message { margin-right: calc(360px + var(--sp-3) + max(var(--sp-3), env(safe-area-inset-right))); width: min(420px, calc(100% - 420px)); }
+}
+
+/* Selected-filter controls fieldset (Studio and Live): plain fieldset, legend styled like .controls__label */
+fieldset.layer-controls { margin: 0; padding: 0; border: 0; min-width: 0; }
+fieldset.layer-controls > legend { float: none; padding: 0; margin: 0 0 var(--sp-3); }
+
+/* Adjust toggle + collapsible panel inside .live__sheet (phones; on wide screens app.js keeps it open and hides the toggle) */
+.live__adjust { width: 100%; justify-content: space-between; padding: 0 var(--sp-3); }
+.live__adjust::after {                                   /* chevron: down = collapsed, up = open */
+  content: ""; width: 9px; height: 9px; margin-top: -4px;
+  border-right: 2.5px solid currentColor; border-bottom: 2.5px solid currentColor;
+  transform: rotate(45deg); transition: transform var(--dur-fast) var(--ease-spring);
+}
+.live__adjust[aria-expanded="true"]::after { margin-top: 4px; transform: rotate(225deg); }
+.live__adjust-panel { display: grid; gap: var(--sp-3); }
+@media (min-width: 861px), (orientation: landscape) and (max-height: 520px) {
+  .live__adjust { display: none !important; }              /* matches app.js; panel is always open here */
+}
+
+/* Picker inside the Live sheet: compact, one-row horizontally scrolling chip strip (Wren) */
+#live .live__sheet { padding: var(--sp-3); }
+#live #picker-block > .controls__label {                  /* "Style" stays the group's accessible name, hidden to save height */
+  position: absolute !important; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
+#live .chip-grid {
+  grid-auto-flow: column; grid-template-columns: none; grid-template-rows: none;
+  grid-auto-columns: minmax(72px, max-content); grid-auto-rows: auto;
+  overflow-x: auto; overscroll-behavior-x: contain; scroll-snap-type: x proximity; scrollbar-width: thin;
+  padding: 6px; margin: -6px;                              /* room for focus rings inside the scroller */
+}
+#live .chip { scroll-snap-align: start; }
+#live .chip label { padding: 4px 6px 6px; gap: 4px; }      /* 2+4+32+4+16+6+2 = 66–72 px tall */
+#live .chip__swatch { height: 32px; min-width: 56px; }
+#live .chip__name { white-space: nowrap; overflow-wrap: normal; }
+
+/* Style already used by another filter: aria-disabled, "In use" tag. Name and tag stay fully opaque
+ * (readable ≥ 4.5:1); only the swatch dims. Tag sits on the swatch so the chip height never changes. */
+.chip.is-in-use label, .chip input[aria-disabled="true"] + label {
+  cursor: not-allowed; border-style: dashed; border-color: var(--separator);
+}
+.chip.is-in-use input, .chip input[aria-disabled="true"] { cursor: not-allowed; }
+.chip.is-in-use .chip__swatch, .chip input[aria-disabled="true"] + label .chip__swatch { opacity: 0.4; transform: none; }
+.chip.is-in-use input:active + label, .chip input[aria-disabled="true"]:active + label { transform: none; }
+@media (hover: hover) {
+  .chip.is-in-use input:hover + label, .chip input[aria-disabled="true"]:hover + label { border-color: var(--separator); }
+}
+.chip__tag {
+  position: absolute; top: 12px; left: 12px; z-index: 0; pointer-events: none;
+  padding: 2px 6px; border-radius: var(--radius-pill);
+  font: 700 0.6875rem/1.2 var(--font); letter-spacing: 0.02em;   /* 11 px bold */
+  background: var(--bg-solid); color: var(--text);               /* opaque: ≥ 15:1 on any swatch */
+  box-shadow: 0 0 0 0.5px var(--separator), 0 1px 2px rgb(0 0 0 / 0.2);
+}
+#live .chip__tag { top: 8px; left: 10px; }
+
+/* "Video isn't available" line, in the capture-mode slot. Capped width so it can't widen the grid column. */
+#live .capture-mode--note {
+  margin: 0; max-width: 32ch; padding: var(--sp-2) var(--sp-3); border-radius: var(--radius-m);
+  font: 500 var(--fs-caption)/1.35 var(--font); color: var(--text); text-align: center;
+}
+
+/* Last 10 s of a recording: amber text and edge, plus the "· Ends at 01:00" words (not colour alone) */
+.rec-timer--ending { color: #ffd60a; box-shadow: var(--glass-edge), var(--shadow-1), inset 0 0 0 1.5px #ffd60a; }   /* amber on dark glass over white = 6.8:1 */
+.rec-timer__ends { font-weight: 500; white-space: nowrap; }
+
 /* ---------- 13. Fallbacks (mandatory) ---------- */
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   .glass { background: rgb(255 255 255 / 0.92); }
   dialog.glass { background: var(--bg-solid); }
   @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .glass { background: rgb(28 28 30 / 0.92); } }
   :root[data-theme="dark"] .glass { background: rgb(28 28 30 / 0.92); }
+  /* Live overlays are always dark */
+  .live__exit, .live__flip, .live__status, .live__sheet, #live .layer-bar, .shutter,
+  #live .capture-mode, .live__sound:not([aria-pressed="true"]), .rec-timer { background: rgb(28 28 30 / 0.92); }
+  .card__play, .card__duration { background: rgb(0 0 0 / 0.75); }
 }
 @media (prefers-reduced-transparency: reduce) {
-  .glass, dialog.glass, .toast {
+  .glass, dialog.glass, .toast,
+  .live__exit, .live__flip, .live__status, .live__sheet, #live .layer-bar, .shutter,
+  #live .capture-mode, .live__sound, .rec-timer {
     background: var(--bg-solid);
     -webkit-backdrop-filter: none; backdrop-filter: none;
   }
+  .card__play, .card__duration { background: rgb(0 0 0 / 0.85); -webkit-backdrop-filter: none; backdrop-filter: none; }
   dialog::backdrop { -webkit-backdrop-filter: none; backdrop-filter: none; background: rgb(0 0 0 / 0.55); }
   body { background-image: none; }
 }
@@ -451,13 +1087,37 @@ dialog[open] { animation: sheet-in var(--dur-panel) var(--ease-spring); }
     scroll-behavior: auto !important;
   }
   .btn:active, .card:hover, .card:active { transform: none; }
+  .chip input + label, .chip input:active + label, .chip input:hover + label .chip__swatch { transform: none !important; }
+  .chip { animation: none; }
   .progress::after { animation: none; width: 100%; opacity: 0.5; }
   .skeleton { animation: none; }
   dialog[open], .toast { animation: none; }
+  /* Wave G: no animated tray, no live fade, static record dot, no press scale; the stop square swaps instantly */
+  #live, .layer-pill, .rec-timer::before { animation: none !important; }
+  .rec-timer::before { opacity: 1; }
+  .layer-pill__select:active, .layer-pill__actions button:active, .layer-add:active,
+  .live__exit:active, .live__flip:active, .live__sound:active { transform: none !important; }
+  .shutter::before, .shutter:active::before, .shutter.is-recording:active::before { transform: none !important; }
+  .shutter:not(:disabled):active::before { opacity: 0.7; }        /* pressed feedback by opacity only */
 }
 @media (forced-colors: active) {
   .glass, .btn, .card, .segmented, .toast, .banner { border: 1px solid CanvasText; }
   .segmented__option input:checked + label { outline: 2px solid Highlight; }
+  .chip label { border: 1px solid CanvasText; }
+  .chip input:checked + label { border: 3px solid Highlight; }
+  .chip input:focus-visible + label { outline: 3px solid Highlight; }
+  /* Wave G */
+  .layer-pill, .live__exit, .live__flip, .live__status, .live__sheet, #live .layer-bar,
+  #live .capture-mode, .live__sound, .rec-timer, .card__play, .card__duration { border: 1px solid CanvasText; }
+  .layer-pill.is-selected, .live__sound[aria-pressed="true"] { border: 3px solid Highlight; }
+  .live__stage { forced-color-adjust: none; }                     /* the camera image keeps its colours */
+  .shutter { forced-color-adjust: none; background: Canvas; border: 3px solid ButtonText; }
+  .shutter::before, .shutter--video::before { background: ButtonText; box-shadow: none; }   /* record vs stop still differ by shape */
+  .shutter:disabled { border-color: GrayText; }
+  .shutter:disabled::before { background: GrayText; }
+  .chip.is-in-use label, .chip input[aria-disabled="true"] + label { border: 1px dashed GrayText; }
+  .chip__tag { border: 1px solid CanvasText; }
+  .rec-timer--ending { border: 2px solid CanvasText; }               /* the "Ends at" words carry the state */
   :focus-visible { outline: 3px solid Highlight; }
 }
 

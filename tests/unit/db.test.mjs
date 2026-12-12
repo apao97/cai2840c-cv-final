@@ -134,3 +134,178 @@ test('resetAll emits "blocked" while another connection refuses to close, then f
   const names = (await indexedDB.databases()).map((d) => d.name);
   assert.ok(!names.includes('sketch-studio'));
 });
+
+// ---------- Wave F (F-contract §5): any style id, caller title, fallback "Untitled" ----------
+test('Wave F: no title or a blank title → "Untitled"', async () => {
+  assert.equal(db.DEFAULT_TITLE, 'Untitled');
+  const a = await db.saveSketch({ ...blobs(), style: 'vhs', params: { detail: 50, contrast: 50 }, width: 8, height: 8 });
+  const b = await db.saveSketch({ ...blobs(), style: 'vhs', params: {}, width: 8, height: 8, title: '   \t ' });
+  const c = await db.saveSketch({ ...blobs(), style: 'vhs', params: {}, width: 8, height: 8, title: 42 });
+  for (const id of [a, b, c]) assert.equal((await db.getSketch(id)).title, 'Untitled');
+});
+
+test('Wave F: caller title is trimmed and capped at 120 characters (save and rename)', async () => {
+  assert.equal(db.MAX_TITLE_LENGTH, 120);
+  const id = await db.saveSketch({ ...blobs(), style: 'noir', params: {}, width: 8, height: 8, title: '  VHS photo, 5 Dec 2026  ' });
+  assert.equal((await db.getSketch(id)).title, 'VHS photo, 5 Dec 2026');
+  const long = 'x'.repeat(200);
+  const id2 = await db.saveSketch({ ...blobs(), style: 'noir', params: {}, width: 8, height: 8, title: long });
+  assert.equal((await db.getSketch(id2)).title, 'x'.repeat(120));
+  await db.renameSketch(id2, 'y'.repeat(130));
+  assert.equal((await db.getSketch(id2)).title.length, 120);
+});
+
+test('Wave F: new style id with mode + stampText round-trips through save, list, getImage ×3, export, delete', async () => {
+  const params = { detail: 60, contrast: 40, mode: 'stamp', stampText: "'26 12 05" };
+  const id = await db.saveSketch({ ...blobs(), style: 'digicam', params, width: 872, height: 780, opencvVersion: '4.13.0', title: 'Digicam photo, 5 Dec 2026' });
+  params.detail = 1;                                            // caller mutation must not leak into the record
+  const [item] = await db.listSketches();
+  assert.equal(item.id, id);
+  assert.equal(item.style, 'digicam');
+  assert.deepEqual(item.params, { detail: 60, contrast: 40, mode: 'stamp', stampText: "'26 12 05" });
+  assert.equal(item.title, 'Digicam photo, 5 Dec 2026');
+  assert.equal(item.width, 872);                                // Polaroid-style larger output is stored as given
+  assert.ok(item.thumb instanceof Blob);
+  for (const k of db.KINDS) assert.ok((await db.getImage(id, k)) instanceof Blob, k);
+  const exported = [];
+  for await (const e of db.exportAll()) exported.push(e);
+  assert.equal(exported.length, 1);
+  assert.equal(exported[0].meta.params.stampText, "'26 12 05");
+  await db.deleteSketch(id);
+  assert.equal(await db.countSketches(), 0);
+  for (const k of db.KINDS) assert.equal(await db.getImage(id, k), null);
+});
+
+test('Wave F: unknown / future style ids are stored as-is; old pre-Wave-F records still list', async () => {
+  const old = await db.saveSketch({ ...blobs(), style: 'charcoal', params: { detail: 50, contrast: 50 }, width: 8, height: 8, title: 'Charcoal sketch, 1 Dec 2026' });
+  const future = await db.saveSketch({ ...blobs(), style: 'lomo-2030', params: {}, width: 8, height: 8 });
+  const list = await db.listSketches();
+  assert.deepEqual(list.map((x) => x.id).sort(), [old, future].sort());
+  assert.equal((await db.getSketch(future)).style, 'lomo-2030');
+  assert.equal((await db.getSketch(old)).title, 'Charcoal sketch, 1 Dec 2026');
+});
+
+test('Wave F: user-facing db messages use the new name and noun-neutral quota copy', () => {
+  assert.equal(db.MESSAGES.quota, 'Storage is full. Delete or export some items from your gallery.');
+  for (const [k, v] of Object.entries(db.MESSAGES)) assert.doesNotMatch(String(v), /Sketch Studio/, k);
+});
+
+// ---------- Wave G (G-contract §6, §8): layers, video items, canFit ----------
+const L = (style, strength, params = { detail: 50, contrast: 50 }) => (strength === undefined ? { style, params } : { style, params, strength });
+const count = () => db.countSketches();
+
+test('Wave G: save with layers → style/params come from the TOP layer; strength defaults to 100; list + export return layers', async () => {
+  const layers = [L('vhs', 70, { detail: 20, contrast: 80 }), L('glow', undefined, { detail: 61, contrast: 39 })];
+  const id = await db.saveSketch({ ...blobs(), layers, style: 'pencil', params: { detail: 1, contrast: 1 }, width: 8, height: 8, title: 'VHS + Glow photo, 5 Dec 2026' });
+  const [item] = await db.listSketches();
+  assert.equal(item.id, id);
+  assert.equal(item.style, 'glow', 'caller style ignored when layers are given');
+  assert.deepEqual(item.params, { detail: 61, contrast: 39 });
+  assert.deepEqual(item.layers, [
+    { style: 'vhs', params: { detail: 20, contrast: 80 }, strength: 70 },
+    { style: 'glow', params: { detail: 61, contrast: 39 }, strength: 100 },
+  ]);
+  assert.equal(item.title, 'VHS + Glow photo, 5 Dec 2026');
+  layers[0].strength = 5;
+  assert.equal((await db.getSketch(id)).layers[0].strength, 70, 'stored copy, not the caller object');
+  const out = [];
+  for await (const e of db.exportAll()) out.push(e);
+  assert.deepEqual(out[0].meta.layers, item.layers);
+  // a 0 % layer and 3 layers are allowed
+  await db.saveSketch({ ...blobs(), layers: [L('noir', 0), L('vhs', 100), L('polaroid', 40)], width: 8, height: 8 });
+  assert.equal(await count(), 2);
+});
+
+test('Wave G: bad layers → TypeError and nothing written', async () => {
+  const bad = [[], [L('a', 1), L('b', 1), L('c', 1), L('d', 1)], 'vhs', [null], [L('', 50)], [L('vhs', 101)], [L('vhs', -1)],
+    [L('vhs', '50')], [L('vhs', NaN)], [{ style: 'vhs', params: [1, 2], strength: 50 }]];
+  for (const layers of bad) {
+    await assert.rejects(db.saveSketch({ ...blobs(), layers, width: 8, height: 8 }), { name: 'TypeError' }, JSON.stringify(layers));
+  }
+  assert.equal(await count(), 0);
+});
+
+test('Wave G: older items have no layers; layersOf gives one layer at 100 %; mediaTypeOf → "image"; photo records have no mediaType field', async () => {
+  const id = await db.saveSketch({ ...blobs(), style: 'pencil', params: { detail: 50, contrast: 50 }, width: 8, height: 8 });
+  const meta = await db.getSketch(id);
+  assert.equal('layers' in meta, false);
+  assert.equal('mediaType' in meta, false);
+  assert.deepEqual(db.layersOf(meta), [{ style: 'pencil', params: { detail: 50, contrast: 50 }, strength: 100 }]);
+  assert.equal(db.mediaTypeOf(meta), 'image');
+  assert.equal(db.mediaTypeOf({}), 'image');
+  assert.equal(db.mediaTypeOf({ mediaType: 'video' }), 'video');
+  const withLayers = { style: 'glow', layers: [L('vhs', 70), L('glow', 100)] };
+  assert.deepEqual(db.layersOf(withLayers), withLayers.layers);
+});
+
+test('Wave G: video save → list → getImage("video") → export videoExt → delete; no original/sketch kinds', async () => {
+  const video = new Blob(['webm-bytes'], { type: 'video/webm;codecs=vp9' });
+  const thumb = blob('jpg', 'image/jpeg');
+  const id = await db.saveSketch({ mediaType: 'video', video, thumb, durationMs: 2345.6, mimeType: 'video/webm;codecs=vp9',
+    layers: [L('vhs', 100), L('glow', 70)], width: 480, height: 270, title: 'VHS + Glow video, 5 Dec 2026' });
+  const mp4 = await db.saveSketch({ mediaType: 'video', video: new Blob(['mp4'], { type: 'video/mp4' }), thumb, durationMs: 1000,
+    layers: [L('noir', 100)], width: 480, height: 270 });
+  const list = await db.listSketches();
+  const item = list.find((x) => x.id === id);
+  assert.equal(item.mediaType, 'video');
+  assert.equal(item.durationMs, 2346);
+  assert.equal(item.mimeType, 'video/webm;codecs=vp9');
+  assert.equal(item.style, 'glow');
+  assert.ok(item.thumb instanceof Blob);
+  assert.equal(await (await db.getImage(id, 'video')).text(), 'webm-bytes');
+  assert.equal(await db.getImage(id, 'original'), null);
+  assert.equal(await db.getImage(id, 'sketch'), null);
+  assert.equal((await db.getSketch(mp4)).mimeType, 'video/mp4', 'mimeType defaults to the Blob type');
+  const exp = {};
+  for await (const e of db.exportAll()) exp[e.meta.id] = e;
+  assert.equal(exp[id].videoExt, 'webm');
+  assert.equal(exp[mp4].videoExt, 'mp4');
+  assert.ok(exp[id].video instanceof Blob);
+  await db.deleteSketch(id);
+  for (const k of db.ALL_KINDS) assert.equal(await db.getImage(id, k), null, k);
+  assert.equal(await count(), 1);
+});
+
+test('Wave G: bad video inputs → TypeError, nothing written; unknown mediaType → TypeError', async () => {
+  const thumb = blob('jpg', 'image/jpeg'), video = new Blob(['v'], { type: 'video/webm' });
+  const bad = [
+    { mediaType: 'video', thumb, durationMs: 1000 },                                   // no video
+    { mediaType: 'video', video: 'x', thumb, durationMs: 1000 },                       // not a Blob
+    { mediaType: 'video', video, durationMs: 1000 },                                   // no thumb
+    { mediaType: 'video', video, thumb, durationMs: -5 },                              // negative duration
+    { mediaType: 'video', video, thumb, durationMs: 'long' },
+    { mediaType: 'video', video, thumb, durationMs: 1000, mimeType: 'image/png' },     // not video/*
+    { mediaType: 'gif', ...blobs() },
+  ];
+  for (const b of bad) await assert.rejects(db.saveSketch({ ...b, width: 8, height: 8 }), { name: 'TypeError' }, JSON.stringify(Object.keys(b)));
+  assert.equal(await count(), 0);
+});
+
+test('Wave G: videoExtension maps mp4 → "mp4", everything else → "webm"', () => {
+  assert.equal(db.videoExtension('video/mp4;codecs=avc1'), 'mp4');
+  assert.equal(db.videoExtension('video/mp4'), 'mp4');
+  assert.equal(db.videoExtension('video/webm;codecs=vp8'), 'webm');
+  assert.equal(db.videoExtension(''), 'webm');
+});
+
+test('Wave G: canFit with a stubbed navigator.storage.estimate — fits, does not fit (10 MB margin), API missing/failing', async () => {
+  const had = Object.getOwnPropertyDescriptor(globalThis.navigator, 'storage');
+  const set = (v) => Object.defineProperty(globalThis.navigator, 'storage', { value: v, configurable: true });
+  const MB = 1024 * 1024;
+  try {
+    set({ estimate: async () => ({ usage: 0, quota: 100 * MB }) });
+    assert.deepEqual(await db.canFit(5 * MB), { fits: true, known: true, available: 100 * MB, needed: 5 * MB });
+    set({ estimate: async () => ({ usage: 95 * MB, quota: 100 * MB }) });
+    const r = await db.canFit(1 * MB);                       // 5 MB free < 1 MB + 10 MB margin
+    assert.equal(r.fits, false); assert.equal(r.known, true);
+    set({ estimate: async () => ({ usage: 0, quota: 1000 * MB }) });
+    assert.equal((await db.canFit(900 * MB)).fits, true);   // margin 90 MB: 990 ≤ 1000
+    assert.equal((await db.canFit(950 * MB)).fits, false);  // 950 + 95 > 1000
+    set({ estimate: async () => { throw new Error('nope'); } });
+    assert.deepEqual(await db.canFit(MB), { fits: true, known: false, available: null, needed: MB });
+    set(undefined);
+    assert.equal((await db.canFit(MB)).known, false);
+  } finally {
+    if (had) Object.defineProperty(globalThis.navigator, 'storage', had); else delete globalThis.navigator.storage;
+  }
+});

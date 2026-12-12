@@ -6,7 +6,14 @@ import { readFileSync } from 'node:fs';
 
 const css = readFileSync(new URL('../../src/styles.css', import.meta.url), 'utf8');
 const rootBlock = css.slice(css.indexOf(':root {'), css.indexOf('/* ---------- 1b.'));
-const darkBlock = css.slice(css.indexOf(':root[data-theme="dark"] {'), css.indexOf('/* ---------- 2. Base'));
+// First top-level rule whose selector list starts with :root[data-theme="dark"] (it may list more
+// selectors, e.g. `:root[data-theme="dark"], #live {`), up to its closing brace.
+const darkBlock = (() => {
+  const m = /(^|\n):root\[data-theme="dark"\]\s*(,[^{]*)?\{/.exec(css);
+  if (!m) throw new Error('dark token block not found in styles.css');
+  const open = m.index + m[0].length;
+  return css.slice(open, css.indexOf('}', open));
+})();
 const tok = (block, name) => {
   const m = block.match(new RegExp(`--${name}:\\s*([^;]+);`));
   if (!m) throw new Error('missing token ' + name);

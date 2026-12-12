@@ -6,7 +6,7 @@ export async function openApp(page, path = '/?debug=1') {
   const errors = [];
   page.on('pageerror', (e) => errors.push(String(e)));
   await page.goto(path);
-  await expect(page.locator('#engine-status')).toHaveText('Ready. Choose a photo to start.', { timeout: 30_000 });
+  await expect(page.locator('#engine-status')).toHaveText('Ready. Choose a photo or go live.', { timeout: 30_000 });
   await expect(page.locator('#choose-photo')).toHaveAttribute('aria-disabled', 'false');
   return errors;
 }
@@ -43,4 +43,40 @@ export async function setSlider(page, id, value) {
     el.dispatchEvent(new Event('input', { bubbles: true }));
     el.dispatchEvent(new Event('change', { bubbles: true }));
   }, value);
+}
+
+/** Wrap engine.render / renderStack (non-live) in the page so tests can wait until no render is in flight. */
+export async function trackRenders(page) {
+  await page.evaluate(() => {
+    const { engine } = globalThis.__sketchStudio;
+    if (engine.__qaWrapped) return;
+    globalThis.__qa = { pending: 0, done: 0, last: null };
+    const wrap = (name, keyOf) => {
+      const orig = engine[name].bind(engine);
+      engine[name] = (a, b, c, d) => {
+        const opts = name === 'render' ? d : c;
+        if (opts && opts.live) return orig(a, b, c, d);        // live frames are not tracked
+        const q = globalThis.__qa; q.pending++;
+        const p = orig(a, b, c, d);
+        p.then((out) => { q.last = { key: keyOf(a, b), w: out.width, h: out.height }; }, () => {})
+          .finally(() => { q.pending--; q.done++; });
+        return p;
+      };
+    };
+    // key = "style@strength|style@strength…" bottom → top, same shape as the app's state.stack
+    wrap('render', (style) => `${style}@100`);
+    wrap('renderStack', (layers) => layers.map((l) => `${l.style}@${l.strength ?? 100}`).join('|'));
+    engine.__qaWrapped = true;
+  });
+}
+/** Wait until every requested render has settled, the latest matches the current filters, the chip is hidden and a frame painted. */
+export async function settle(page) {
+  await expect.poll(() => page.evaluate(() => {
+    const q = globalThis.__qa, s = globalThis.__sketchStudio.state;
+    const key = (s.stack || []).map((l) => `${l.style}@${l.strength}`).join('|');
+    return q.pending === 0 && q.last != null && (!s.photo || q.last.key === key);
+  }), { timeout: 20_000 }).toBe(true);
+  await expect(page.locator('#updating-chip')).toBeHidden();
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  return canvasStats(page);
 }

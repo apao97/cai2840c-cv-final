@@ -14,17 +14,19 @@
 export const DB_NAME = 'sketch-studio';
 export const DB_VERSION = 1;
 export const APP_VERSION = '1.0.0';
-export const KINDS = ['original', 'sketch', 'thumb'];
+export const KINDS = ['original', 'sketch', 'thumb'];          // image items (unchanged)
+export const VIDEO_KINDS = ['video', 'thumb'];                   // video items (Wave G §8)
+export const ALL_KINDS = ['original', 'sketch', 'thumb', 'video']; // everything delete must remove
 
 export const dbEvents = new EventTarget();
 const emit = (type, detail) => dbEvents.dispatchEvent(new CustomEvent(type, { detail }));
 
 export const MESSAGES = {
-  quota: 'Storage is full. Delete or export some sketches.',
-  blocked: 'Close other Sketch Studio tabs to finish updating.',
-  outdated: 'Sketch Studio was updated in another tab. Reload this tab to keep going.',
-  versionError: 'A newer version of Sketch Studio is open in this browser. Reload to update.',
-  unavailable: 'This browser is not letting Sketch Studio store sketches (private window or storage disabled).',
+  quota: 'Storage is full. Delete or export some items from your gallery.',
+  blocked: 'Close other LensLab Studio tabs to finish updating.',
+  outdated: 'LensLab Studio was updated in another tab. Reload this tab to keep going.',
+  versionError: 'A newer version of LensLab Studio is open in this browser. Reload to update.',
+  unavailable: "This browser isn't letting LensLab Studio save anything (private window or storage turned off).",
 };
 
 let dbPromise = null;
@@ -155,41 +157,112 @@ function uuid() {
   return 'id-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
 }
 
-function defaultTitle(style, date) {
-  const name = { pencil: 'Pencil', ink: 'Ink', charcoal: 'Charcoal' }[style] || 'Sketch';
-  return `${name} sketch, ${date.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}`;
+export const DEFAULT_TITLE = 'Untitled';
+export const MAX_TITLE_LENGTH = 120;
+
+/** Trimmed, length-capped title; '' when the caller gave nothing usable. */
+function cleanTitle(title) {
+  return (typeof title === 'string' ? title : '').trim().slice(0, MAX_TITLE_LENGTH);
+}
+
+export const MAX_LAYERS = 3;
+
+/**
+ * Light validation of a filter stack (Wave G contract §6). Returns a clean copy
+ * `[{style, params, strength}]`; throws a developer TypeError on bad input.
+ * `strength` defaults to 100 when omitted; `params` defaults to {}.
+ */
+function cleanLayers(layers) {
+  if (!Array.isArray(layers) || layers.length < 1 || layers.length > MAX_LAYERS) {
+    throw new TypeError(`saveSketch: layers must be an array of 1–${MAX_LAYERS} layers`);
+  }
+  return layers.map((l, i) => {
+    if (!l || typeof l !== 'object' || Array.isArray(l)) throw new TypeError(`saveSketch: layers[${i}] must be an object`);
+    if (typeof l.style !== 'string' || !l.style) throw new TypeError(`saveSketch: layers[${i}].style must be a non-empty string`);
+    const strength = l.strength === undefined ? 100 : l.strength;
+    if (typeof strength !== 'number' || !Number.isFinite(strength) || strength < 0 || strength > 100) {
+      throw new TypeError(`saveSketch: layers[${i}].strength must be a number from 0 to 100`);
+    }
+    if (l.params != null && (typeof l.params !== 'object' || Array.isArray(l.params))) {
+      throw new TypeError(`saveSketch: layers[${i}].params must be an object`);
+    }
+    return { style: l.style, params: { ...(l.params || {}) }, strength };
+  });
+}
+
+/**
+ * The stack of a saved record. Old records (no `layers`) become one layer at 100 %.
+ * Pure helper for UI code (Edit Again, detail view); does not touch the database.
+ */
+export function layersOf(meta) {
+  if (meta && Array.isArray(meta.layers) && meta.layers.length) return meta.layers;
+  return [{ style: meta ? meta.style : '', params: { ...((meta && meta.params) || {}) }, strength: 100 }];
 }
 
 /**
  * Save one sketch atomically: metadata + 3 image Blobs + history row, in ONE readwrite tx.
+ * `style` is any style id string, stored as-is with no allow-list (the catalog lives in src/style-catalog.js, not here).
+ * `title` is optional and comes from the caller (e.g. "VHS + Glow photo, 5 Dec 2026"); fallback "Untitled".
+ * `layers` is optional (Wave G): the full filter stack, 1–3 `{style, params, strength}`, bottom to top.
+ *   When given, the record's `style`/`params` are taken from the TOP layer (last item) so older code
+ *   keeps working. Records saved without `layers` simply have no `layers` field (see layersOf()).
+ * Videos (Wave G §8): pass `mediaType: 'video'`, a `video` Blob, a JPEG `thumb` Blob, `durationMs`
+ *   and `mimeType` (defaults to video.type); `original`/`sketch` are not needed. Stored as images
+ *   kinds 'video' + 'thumb'; the record gets mediaType/durationMs/mimeType. Absent mediaType = image.
  * @returns {Promise<string>} the new id
  */
-export async function saveSketch({ original, sketch, thumb, style, params, width, height, opencvVersion, title }) {
-  for (const [k, b] of Object.entries({ original, sketch, thumb })) {
+export async function saveSketch({
+  original, sketch, thumb, style, params, width, height, opencvVersion, title, layers,
+  mediaType, video, durationMs, mimeType,
+}) {
+  if (mediaType !== undefined && mediaType !== null && mediaType !== 'image' && mediaType !== 'video') {
+    throw new TypeError(`saveSketch: mediaType must be 'image' or 'video'`);
+  }
+  const isVideo = mediaType === 'video';
+  const required = isVideo ? { video, thumb } : { original, sketch, thumb };
+  for (const [k, b] of Object.entries(required)) {
     if (!(b instanceof Blob)) throw new TypeError(`saveSketch: ${k} must be a Blob created before saving`);
   }
+  let videoType = null;
+  if (isVideo) {
+    if (typeof durationMs !== 'number' || !Number.isFinite(durationMs) || durationMs < 0) {
+      throw new TypeError('saveSketch: durationMs must be a number ≥ 0 for a video');
+    }
+    videoType = (typeof mimeType === 'string' && mimeType) || video.type;
+    if (!videoType || !/^video\//.test(videoType)) throw new TypeError('saveSketch: mimeType must be a video/* type for a video');
+  }
+  const stack = layers === undefined || layers === null ? null : cleanLayers(layers);   // throws TypeError before any tx
+  const top = stack ? stack[stack.length - 1] : null;
   const now = new Date();
   const id = uuid();
   const meta = {
     id,
-    title: title || defaultTitle(style, now),
-    style,
-    params: { ...params },
+    title: cleanTitle(title) || DEFAULT_TITLE,
+    style: top ? top.style : String(style || ''),
+    params: top ? { ...top.params } : { ...params },
     width, height,
     createdAt: now.getTime(),
     updatedAt: now.getTime(),
     opencvVersion: opencvVersion || null,
     appVersion: APP_VERSION,
   };
-  const blobs = { original, sketch, thumb };
+  if (stack) meta.layers = stack;
+  if (isVideo) { meta.mediaType = 'video'; meta.durationMs = Math.round(durationMs); meta.mimeType = videoType; }
+  // Image records keep their old shape (no mediaType field): absent = image.
+  const blobs = isVideo ? { video, thumb } : { original, sketch, thumb };
+  const kinds = isVideo ? VIDEO_KINDS : KINDS;
   await withTx(['sketches', 'images', 'history'], 'readwrite', (tx) => {
     tx.objectStore('sketches').add(meta);
     const images = tx.objectStore('images');
-    for (const kind of KINDS) {
+    for (const kind of kinds) {
       const blob = blobs[kind];
-      images.put({ sketchId: id, kind, blob, type: blob.type, bytes: blob.size });
+      const type = kind === 'video' ? videoType : blob.type;
+      images.put({ sketchId: id, kind, blob, type, bytes: blob.size });
     }
-    tx.objectStore('history').add({ at: now.getTime(), action: 'create', sketchId: id, details: { style } });
+    const details = { style: meta.style };
+    if (stack) details.layers = stack.map((l) => l.style);
+    if (isVideo) details.mediaType = 'video';
+    tx.objectStore('history').add({ at: now.getTime(), action: 'create', sketchId: id, details });
   });
   return id;
 }
@@ -232,7 +305,7 @@ export async function getSketch(id) {
   return value;
 }
 
-/** One image Blob: kind = 'original' | 'sketch' | 'thumb'. Resolves null if missing. */
+/** One stored Blob: kind = 'original' | 'sketch' | 'thumb' | 'video'. Resolves null if missing. */
 export async function getImage(id, kind) {
   let blob = null;
   await withTx(['images'], 'readonly', (tx) => {
@@ -252,7 +325,7 @@ export async function countSketches() {
 }
 
 export async function renameSketch(id, title) {
-  const clean = String(title || '').trim().slice(0, 120);
+  const clean = String(title || '').trim().slice(0, MAX_TITLE_LENGTH);
   if (!clean) throw new Error('Please enter a name.');
   let found = false;
   await withTx(['sketches', 'history'], 'readwrite', (tx) => {
@@ -266,7 +339,7 @@ export async function renameSketch(id, title) {
       tx.objectStore('history').add({ at: now, action: 'rename', sketchId: id, details: { title: clean } });
     };
   });
-  if (!found) throw Object.assign(new Error('That sketch no longer exists.'), { name: 'NotFoundError' });
+  if (!found) throw Object.assign(new Error('This item is no longer in your gallery.'), { name: 'NotFoundError' });
 }
 
 /** Delete metadata + all images of one sketch in one transaction. */
@@ -274,7 +347,7 @@ export async function deleteSketch(id) {
   await withTx(['sketches', 'images', 'history'], 'readwrite', (tx) => {
     tx.objectStore('sketches').delete(id);
     const images = tx.objectStore('images');
-    for (const kind of KINDS) images.delete([id, kind]);
+    for (const kind of ALL_KINDS) images.delete([id, kind]);   // deleting a missing key is a no-op
     tx.objectStore('history').add({ at: Date.now(), action: 'delete', sketchId: id });
   });
 }
@@ -320,7 +393,7 @@ export async function* exportAll() {
     req.onsuccess = () => { const c = req.result; if (c) { ids.push(c.primaryKey); c.continue(); } };
   });
   for (const id of ids) {
-    let meta = null; let original = null; let sketch = null;
+    let meta = null; let original = null; let sketch = null; let video = null;
     await withTx(['sketches', 'images'], 'readonly', (tx) => {
       const m = tx.objectStore('sketches').get(id);
       m.onsuccess = () => { meta = m.result || null; };
@@ -328,9 +401,26 @@ export async function* exportAll() {
       o.onsuccess = () => { original = o.result ? o.result.blob : null; };
       const s = tx.objectStore('images').get([id, 'sketch']);
       s.onsuccess = () => { sketch = s.result ? s.result.blob : null; };
+      const v = tx.objectStore('images').get([id, 'video']);
+      v.onsuccess = () => { video = v.result ? v.result.blob : null; };
     });
-    if (meta) yield { meta, original, sketch };
+    if (!meta) continue;
+    const item = { meta, original, sketch };
+    if (video) { item.video = video; item.videoExt = videoExtension(meta.mimeType || video.type); }
+    yield item;
   }
+}
+
+/** 'image' or 'video' for a saved record (records without mediaType are images). */
+export function mediaTypeOf(meta) {
+  return meta && meta.mediaType === 'video' ? 'video' : 'image';
+}
+
+/** File extension for a video MIME type, without the dot: 'mp4' or 'webm' (default 'webm'). */
+export function videoExtension(mimeType) {
+  const t = String(mimeType || '').toLowerCase();
+  if (t.startsWith('video/mp4') || t.startsWith('video/quicktime')) return 'mp4';
+  return 'webm';
 }
 
 /** Record an app-level action (export, reset, persist) in history. Best effort. */
@@ -347,6 +437,29 @@ export async function storageInfo() {
   try { if (s && s.estimate) ({ usage, quota } = await s.estimate()); } catch (_) { /* ignore */ }
   try { if (s && s.persisted) persisted = await s.persisted(); } catch (_) { /* ignore */ }
   return { usage, quota, persisted };
+}
+
+/**
+ * Will `bytes` more probably fit? Call before saving a video (G-contract §8 "Quota").
+ * Uses navigator.storage.estimate(), which is approximate, so it keeps a safety margin of
+ * max(10 MB, 10 % of bytes). Returns {fits, known, available, needed}:
+ *   known=false when the Storage API is missing or fails; then fits=true and the save itself
+ *   still maps a real QuotaExceededError to MESSAGES.quota.
+ */
+export async function canFit(bytes) {
+  const needed = Math.max(0, Number(bytes) || 0);
+  const margin = Math.max(10 * 1024 * 1024, needed * 0.1);
+  const s = globalThis.navigator && navigator.storage;
+  try {
+    if (s && s.estimate) {
+      const { usage, quota } = await s.estimate();
+      if (Number.isFinite(usage) && Number.isFinite(quota)) {
+        const available = Math.max(0, quota - usage);
+        return { fits: available >= needed + margin, known: true, available, needed };
+      }
+    }
+  } catch (_) { /* fall through */ }
+  return { fits: true, known: false, available: null, needed };
 }
 
 /** Ask for persistent storage; remembers the answer in settings. Returns true/false/null. */

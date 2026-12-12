@@ -23,3 +23,14 @@ Owner: orchestrator. Each entry names the decision, the reason, and who it affec
 - `SIGN-OFF Build: accepted with one caveat` — every box is ticked by static checks, unit tests and stub e2e in Chrome. Caveat: real OpenCV.js 4.13.0 rendering has not run anywhere yet. Follow-up for qa-test-engineer: run `npm run test:e2e` with the real file on a normal machine.
 - `SIGN-OFF Test: partial` — verified: watchdog, two-tab upgrade, quota, keyboard, 12-MP downscale (Chrome, stub). Not verified here: heap plateau with real Wasm, screen reader, Firefox, Safari. Follow-ups: qa-test-engineer (real-OpenCV e2e on chromium/firefox/webkit, VoiceOver/NVDA pass); opencv-js-expert (tune constants on real photos).
 - `SIGN-OFF Deploy: not started` — waiting for Allison's go-ahead. No site was created or deployed.
+
+## Wave F — Y2K and Retro filters, LensLab Studio (2026-12-05)
+- F-D1: 12 new styles in two new groups (Y2K, Retro) per `docs/handoffs/F-contract.md`; params shape unchanged, per-style slider labels.
+- F-D2: App display name is **LensLab Studio**. IndexedDB name stays `sketch-studio` (renaming would orphan saved galleries); repo name unchanged.
+- F-D3: Slider values are remembered per style (`styleParams[id]`); unused styles start at 50/50; Reset affects only the current style.
+- F-D4: Digicam date stamp uses `file.lastModified` (uploads) or capture time (camera) and is saved with the item.
+- F-D5: Save title is "{Label} {noun}, {D Mon YYYY}"; db fallback "Untitled"; "Comic dots photo" accepted.
+- F-D6: Polaroid output may exceed 2048 px because of its border; the stage may change shape for Polaroid (QA O-2 accepted).
+- F-D7: Ink Lines-mode Contrast stays stepped (1/2/3 px).
+- F-D8: "sketch engine" → "image engine"; side pane widened to 380 px.
+- Sign-off: Design accepted. Build accepted pending real OpenCV.js 4.13.0 run. Test: 92/92 unit, 34/34 e2e against the stub; real-OpenCV checks (`e2e/opencv-api.spec.mjs`) still to run.

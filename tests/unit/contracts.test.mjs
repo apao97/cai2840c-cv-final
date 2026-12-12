@@ -45,9 +45,9 @@ test('worker loads the pinned OpenCV path, defines Module first, never awaits cv
   assert.match(w, /\[out\.data\.buffer\]/, 'result buffer is transferred');
 });
 
-test('styles.js: every new cv.* / cv.matFrom* / cv.Mat.ones is tracked', () => {
+test('styles.js: every new cv.* / cv.matFrom* / cv.Mat.ones / cv.Mat.zeros is tracked', () => {
   const s = strip(read('src/styles.js'));
-  const allocs = s.match(/(new cv\.\w+\([^)]*\)|cv\.matFrom\w+\([^)]*\)|cv\.Mat\.ones\([^)]*\))/g) || [];
+  const allocs = s.match(/(new cv\.\w+\([^)]*\)|cv\.matFrom\w+\([^)]*\)|cv\.Mat\.(ones|zeros)\([^)]*\))/g) || [];
   assert.ok(allocs.length > 5);
   for (const a of allocs) {
     const i = s.indexOf(a);
@@ -55,6 +55,12 @@ test('styles.js: every new cv.* / cv.matFrom* / cv.Mat.ones is tracked', () => {
   }
   assert.match(s, /finally\s*{[\s\S]*?\.delete\(\)/, 'deletes in finally');
   assert.match(s, /root\.STYLES = \{ pencil, ink, charcoal \}/);
+  // Wave F: the 12 new ids are added with Object.assign (F-contract §1).
+  const extra = s.slice(s.indexOf('Object.assign(root.STYLES'));
+  for (const id of ['digicam', 'flash', 'webcam', 'glow', 'glitch', 'crossprocess', 'polaroid', 'sepia', 'vhs', 'pixel', 'halftone', 'noir']) {
+    assert.match(extra.slice(0, 400), new RegExp(`\\b${id}\\b`), `Object.assign adds ${id}`);
+  }
+  assert.doesNotMatch(s, /cv\.(imread|imshow|randn|randu)\b|Math\.random/);
 });
 
 test('engine.js exposes the contract API and a 15 s watchdog / 30 s ready timeout', async () => {

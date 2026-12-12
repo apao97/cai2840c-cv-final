@@ -11,12 +11,14 @@
   Content-Type: application/wasm
 
 /*
-  Permissions-Policy: camera=(self), microphone=(), geolocation=()
+  Permissions-Policy: camera=(self), microphone=(self), geolocation=()
   Referrer-Policy: strict-origin-when-cross-origin
   X-Content-Type-Options: nosniff
 
 # Page CSP: everything from this origin only (no third-party requests).
-# blob: is needed for gallery thumbnails and downloads; 'wasm-unsafe-eval' and
+# blob: is needed for gallery thumbnails and downloads; media-src blob: plays recorded
+# Live clips and mediastream: covers camera/mic previews (Wave G video recording);
+# 'wasm-unsafe-eval' and
 # 'unsafe-eval' are kept in case a browser applies the page policy to the worker,
 # where OpenCV.js (Emscripten/embind) compiles Wasm and builds functions at runtime.
 /

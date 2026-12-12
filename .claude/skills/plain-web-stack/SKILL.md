@@ -17,9 +17,13 @@ Owner: web-platform-engineer · Also used by: meta-agent, Sable, netlify-static-
 ## Layout (contract — one owner per file)
 ```
 index.html                     web-platform-engineer
+favicon.svg                    web-platform-engineer
 src/app.js                     web-platform-engineer (UI wiring, state)
 src/camera.js                  web-platform-engineer
 src/image-input.js             web-platform-engineer (decode, downscale, ImageData)
+src/style-catalog.js           web-platform-engineer (GROUPS, STYLES, getStyle — F-contract §4)
+src/zip.js                     web-platform-engineer (store-only .zip for Export, no library — D-07)
+src/recorder.js                web-platform-engineer (Live video: captureStream + MediaRecorder — G-contract §8)
 src/engine.js                  webassembly-expert
 src/sketch.worker.js           webassembly-expert
 src/styles.js                  opencv-js-expert (style functions, loaded by the worker)
@@ -31,6 +35,9 @@ tests/                         qa-test-engineer
 docs/design/                   Wren + Sable
 ```
 Do not edit a file you don't own; send the change through the orchestrator as a hand-off.
+
+## Naming
+The app's display name is **LensLab Studio** (decision F-D2). The IndexedDB database stays **`sketch-studio`** (renaming would orphan saved galleries), and the repo and file names are unchanged.
 
 ## Local dev
 Serve over `http://localhost` (any static server or `npx netlify dev`), never `file://` (camera and workers need a proper origin).

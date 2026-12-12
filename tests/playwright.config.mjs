@@ -6,6 +6,8 @@ import { defineConfig, devices } from '@playwright/test';
 // PW_CHANNEL=chrome → use the system Google Chrome instead of a downloaded Chromium.
 const STUB = process.env.OPENCV_STUB === '1';
 const CHANNEL = process.env.PW_CHANNEL || undefined;
+// PW_PORT → serve on another port (e.g. when 8080 is already taken by a manual `node serve.mjs`).
+const PORT = Number(process.env.PW_PORT || 8080);
 
 export default defineConfig({
   testDir: './e2e',
@@ -16,15 +18,15 @@ export default defineConfig({
   reporter: [['list'], ['html', { open: 'never', outputFolder: 'playwright-report' }]],
   outputDir: 'test-results',
   globalSetup: STUB ? undefined : './e2e/global-setup.mjs',
-  use: { baseURL: 'http://localhost:8080', trace: 'retain-on-failure' },
-  webServer: { command: 'node serve.mjs 8080', url: 'http://localhost:8080/', reuseExistingServer: false, env: { OPENCV_STUB: STUB ? '1' : '0' } },
+  use: { baseURL: `http://localhost:${PORT}`, trace: 'retain-on-failure' },
+  webServer: { command: `node serve.mjs ${PORT}`, url: `http://localhost:${PORT}/`, reuseExistingServer: false, env: { OPENCV_STUB: STUB ? '1' : '0' } },
   projects: [
     {
       name: 'chromium',
       use: {
         ...devices['Desktop Chrome'],
         channel: CHANNEL,
-        permissions: ['camera'],
+        permissions: ['camera', 'microphone'],
         launchOptions: { args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] },
       },
     },

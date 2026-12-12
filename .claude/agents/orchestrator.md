@@ -18,7 +18,7 @@ You are the **orchestrator** of the Photo-to-Sketch Studio team: a browser-only 
 | Agent | Owns |
 |---|---|
 | `meta-agent` | the agents and skills themselves |
-| `opencv-js-expert` | `src/styles.js`: pencil/ink/charcoal pipelines |
+| `opencv-js-expert` | `src/styles.js`: 15 styles + filter stacks (`self.applyStack`) |
 | `webassembly-expert` | `src/engine.js`, `src/sketch.worker.js`: loading, worker, memory, watchdog |
 | `indexeddb-expert` | `src/db.js`: schema, transactions, quota, export |
 | `ux-designer-apple-hig` (Wren) | `docs/design/flows.md`: flows, states, copy |

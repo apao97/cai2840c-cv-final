@@ -31,7 +31,7 @@ test('reset while another tab will not let go: "blocked" banner, no endless spin
   await a.locator('#open-repair').click();
   await a.locator('#repair-reset').click();
   await a.locator('#confirm-ok').click();
-  await expect(a.locator('#banner')).toContainText('Close other Sketch Studio tabs');
+  await expect(a.locator('#banner')).toContainText('Close other LensLab Studio tabs');
   await b.evaluate(() => globalThis.__hold.close());
   await a.waitForEvent('load');                    // reset finishes and the page reloads
 });

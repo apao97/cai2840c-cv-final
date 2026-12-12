@@ -1,19 +1,38 @@
 ---
 name: sketch-style-algorithms
-description: The pencil, ink and charcoal sketch recipes in OpenCV.js and how the Detail and Contrast sliders map to their parameters. Use when implementing, tuning, reviewing or designing around the three sketch styles.
+description: The 15 image styles in OpenCV.js — pencil, ink and charcoal sketch recipes plus the 12 Y2K/Retro photo filters — how the two sliders map to each style's parameters, and layer stacks with per-layer strength (self.applyStack). Use when implementing, tuning, reviewing or designing around any style or filter stack.
 ---
 
 # Sketch-style algorithms (S5)
 
 Owner: opencv-js-expert · Also used by: Sable, Wren, qa-test-engineer
-Input: RGBA `CV_8UC4` from `cv.matFromImageData`. Output: 8-bit gray → converted to RGBA `ImageData`.
+Input: RGBA `CV_8UC4` from `cv.matFromImageData`. Output: RGBA `ImageData` (sketch styles are gray converted to RGBA; Y2K/Retro styles may be colour).
 These are standard non-photorealistic recipes; tune constants with the sliders.
 
+## Style catalog (15 styles, 3 groups)
+The source of truth is **`docs/handoffs/F-contract.md` §1** (ids, labels, slider labels, modes, nouns, looks) and `src/style-catalog.js` (web-platform-engineer). Do not copy the table here; read the contract.
+- **Sketch:** `pencil`, `ink`, `charcoal` (recipes below, unchanged).
+- **Y2K:** `digicam`, `flash`, `webcam`, `glow`, `glitch`, `crossprocess`.
+- **Retro:** `polaroid`, `sepia`, `vhs`, `pixel`, `halftone`, `noir`.
+- Each recipe and its slider mapping is documented in a comment block in `src/styles.js` and in `self.STYLE_MAPPING.<id>(params)`. Per-style `cv.*` usage is listed in `docs/handoffs/F-opencv-js-expert.md`.
+- Special cases: Digicam takes `params.stampText` when `mode === 'stamp'` (F-contract §3; skip the stamp, never throw, if `cv.putText` is missing). **Polaroid is the only style whose output is larger than its input** (white border, thicker bottom), so callers size the canvas from the returned ImageData.
+- Rules for every style: runs in the worker, no DOM, every cv object through `track()` and deleted in `finally`, **deterministic** (seeded PRNG, no `Math.random`/`cv.randn`), ≤ ~1.5 s at 2048 px.
+
 ## Slider contract (shared with UX/UI)
-| Slider | Range | Default | Meaning to the user |
+`params` keeps the shape `{detail, contrast, mode?}` for every style. The **values** are shared; the **labels** are per style (F-contract §1: e.g. Digicam "Grain"/"Glow", VHS "Noise"/"Bleed"). Rule for all styles: **higher = more of the slider's label.**
+
+| Param | Range | Default | Sketch-style label and meaning |
 |---|---|---|---|
-| Detail | 0–100 | 50 | Higher = finer, more lines |
-| Contrast | 0–100 | 50 | Higher = darker lines, whiter paper |
+| `detail` (slider 1) | 0–100 | 50 | Detail: higher = finer, more lines |
+| `contrast` (slider 2) | 0–100 | 50 | Contrast: higher = darker lines, whiter paper |
+
+## Layer stacks (`self.applyStack`)
+Contract: **`docs/handoffs/G-contract.md` §1, §2, §4**. Summary only:
+- `self.applyStack(cv, imageData, layers) → ImageData`; a layer is `{style, params, strength}` (0–100, default 100); 1–3 layers applied bottom (index 0) to top.
+- Blend per layer: `addWeighted(filtered, s, input, 1 − s, 0)` with `s = strength/100`; strength 0 is skipped with no work. A stack of 1 at 100 % equals the plain style.
+- Polaroid may only be the top layer (moved there if needed); its strength blends the photo area only, the frame is always full strength.
+- Unknown style → `Error('Unknown style "<id>"')`.
+- Live path: inputs ≤ 480 px long edge should run each style in ≤ ~60 ms. Measured timings and caveats: `docs/handoffs/G-opencv-js-expert.md`.
 
 ## Pencil (colour dodge)
 1. `gray = cvtColor(src, RGBA2GRAY)`
@@ -38,7 +57,7 @@ These are standard non-photorealistic recipes; tune constants with the sliders.
 ## Quality rules
 - Preview at ≤ 800 px long edge while dragging; final render at ≤ 2048 px on Save.
 - Same parameters must give the same image (deterministic: seed any noise).
-- Store `{style, params}` with each saved sketch so it can be re-rendered.
+- Store `{style, params}` with each saved sketch so it can be re-rendered, plus `layers` for stacks (G-contract §6).
 
 ## Visual checks for QA
-Portrait, landscape, low-light, high-contrast and flat-colour test photos for each style at Detail 0/50/100 × Contrast 0/50/100.
+Portrait, landscape, low-light, high-contrast and flat-colour test photos for each of the 15 styles at slider 1 0/50/100 × slider 2 0/50/100, plus Polaroid output size and a few 2–3 layer stacks at 0/50/100 % strength.

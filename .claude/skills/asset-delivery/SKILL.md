@@ -29,10 +29,12 @@ Expect 4.13.0 ≈ 10–11 MB: **measure it in the build script and log it.**
   Content-Type: application/wasm
 
 /*
-  Permissions-Policy: camera=(self), microphone=(), geolocation=()
+  Permissions-Policy: camera=(self), microphone=(self), geolocation=()
   Referrer-Policy: strict-origin-when-cross-origin
   X-Content-Type-Options: nosniff
 ```
+- `camera=(self)` covers the photo camera and Live mode. `microphone=(self)` is required because Live video recording has an optional **Sound** toggle that calls `getUserMedia({audio:true})` (`docs/handoffs/G-contract.md` §8). With `microphone=()` the browser denies the mic outright. Keep it `(self)`, never `*`.
+- The page CSP on `/` and `/index.html` (decision D-10) also allows `media-src 'self' blob: mediastream:` so the Live preview and recorded clips can play.
 - `application/wasm` is required for `WebAssembly.instantiateStreaming`; otherwise it rejects with a `TypeError` and Emscripten falls back to a slower path with a console warning.
 - Immutable caching is safe **only** because the folder name contains the version. Never overwrite a vendor folder in place.
 - App files (`/`, `/src/*`) keep Netlify's default `max-age=0, must-revalidate` so new deploys show at once.

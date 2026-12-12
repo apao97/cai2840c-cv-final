@@ -1,12 +1,22 @@
-// src/app.js — UI wiring and state for Sketch Studio (owner: web-platform-engineer)
+// src/app.js — UI wiring and state for LensLab Studio (owner: web-platform-engineer)
 // No OpenCV on this thread: all image processing goes through engine.js → sketch.worker.js.
 // Flows, states and copy: docs/design/flows.md. Classes: docs/design/visual-spec.md.
+// Wave G (docs/handoffs/G-contract.md): a shared stack of 1–3 filters with Strength, used by the
+// Studio and the Live camera; Live video recording lives in src/recorder.js.
 
-import { SketchEngine } from './engine.js';
+import { SketchEngine, MESSAGES as ENGINE_MSG } from './engine.js';
 import * as db from './db.js';
-import { loadPhoto, toBlob, imageDataToCanvas, thumbCanvas, canvasImageData, MAX_SAVE_EDGE } from './image-input.js';
-import { startCamera, stopStream, captureFrame, cameraErrorMessage, cameraSupported, countCameras, MESSAGES as CAM } from './camera.js';
+import { loadPhoto, toBlob, imageDataToCanvas, thumbCanvas, canvasImageData, makeCanvas, MAX_SAVE_EDGE } from './image-input.js';
+import {
+  startCamera, stopStream, captureFrame, grabFrame, cameraErrorMessage, cameraErrorActions, cameraSupported,
+  countCameras, trackFacing, MESSAGES as CAM,
+} from './camera.js';
+import {
+  CanvasRecorder, recordingSupported, requestMic, micErrorKey, fmtTimer, fmtDuration, spokenDuration,
+  MAX_DURATION_MS, MIN_DURATION_MS, WARN_AT_MS,
+} from './recorder.js';
 import { createZip, safeName } from './zip.js';
+import { GROUPS, DEFAULT_STYLE, getStyle, stylesInGroup, UNKNOWN_STYLE_NAME } from './style-catalog.js';
 
 // ---------- constants & copy ----------
 const DEBUG = new URLSearchParams(location.search).get('debug') === '1';
@@ -14,45 +24,124 @@ const DEBOUNCE_MS = 120;
 const CHIP_DELAY_MS = 300;
 const SAVE_TIMEOUT_MS = 30000;
 const PAGE_SIZE = 24;
-const STYLE_NAMES = { pencil: 'Pencil', ink: 'Ink', charcoal: 'Charcoal' };
+const MAX_LAYERS = 3;
+const LIVE_EDGE = 480;              // G-contract §5 / orchestrator (f): ~480 px live frames …
+const LIVE_EDGE_SLOW = 360;         // … ~360 px once the preview is slow
+const WIDE_MQ = matchMedia('(min-width: 861px), (orientation: landscape) and (max-height: 520px)');   // = styles.css §12c
+// Copy: docs/design/flows.md §4 and docs/handoffs/G-wren.md (Wren). Never show raw errors.
 const COPY = {
-  engineLoading: 'Getting the sketch engine ready… (about 3.5 MB, first visit only)',
-  engineRestarting: 'Restarting the sketch engine…',
-  engineReady: 'Ready. Choose a photo to start.',
-  engineFailed: "The sketch engine didn't load. Check your connection and reload the page.",
-  engineStopped: 'The sketch engine stopped. Restart it in Repair or reload the page.',
+  engineLoading: 'Getting the image engine ready… (about 3.5 MB, first visit only)',
+  engineRestarting: 'Restarting the image engine…',
+  engineReady: 'Ready. Choose a photo or go live.',
+  engineFailed: "The image engine didn't load. Check your connection and reload the page.",
+  engineStopped: 'The image engine stopped. Restart it in Repair or reload the page.',
+  engineTimeout: 'That took too long, so we restarted the engine. Try a smaller photo or fewer filters.',
   preparing: 'Preparing photo…',
-  renderFail: "Couldn't update the sketch. Try again or restart the engine in Repair.",
+  renderFail: "Couldn't update the preview. Try again or restart the engine in Repair.",
+  badStack: ENGINE_MSG.badStack,
   saved: 'Saved to Gallery',
-  saveFail: "Couldn't save this sketch. Please try again.",
+  saveFail: (noun) => `Couldn't save this ${noun}. Please try again.`,
+  quota: 'Storage is full. Delete or export some items from your gallery.',
   galleryLoading: 'Loading your gallery…',
   galleryFail: "Couldn't open your gallery.",
-  deleted: 'Sketch deleted',
+  deleted: (noun) => `${cap(noun)} deleted`,
   persistYes: 'Your gallery is protected from automatic cleanup.',
-  persistNo: 'Your browser may clear old sketches if space runs low. Export to keep copies.',
+  persistNo: 'Your browser may clear this gallery if space runs low. Export to keep copies.',
   noStorageApi: "Storage details aren't available in this browser.",
-  sketchMissing: 'That sketch no longer exists.',
+  itemMissing: 'This item is no longer in your gallery.',
+  previewUpdated: 'Preview updated',
+  unavailable: "This browser isn't letting LensLab Studio save anything (private window or storage turned off).",
+  // filters (§4.4)
+  inUseTag: 'In use',
+  inUseHint: 'Already one of your filters',
+  strengthHelp: 'How much of this filter shows',
+  strengthHelpPolaroid: 'The white frame always shows in full',
+  added: (label, n) => `${label} added. ${n} of 3 filters.`,
+  addedUnderPolaroid: (label) => `${label} added under Polaroid. Polaroid always stays on top.`,
+  polaroidTop: 'Polaroid moved to the top. Its frame always goes on top.',
+  limit: 'You can use up to 3 filters. Remove one to add another.',
+  inUse: (label) => `${label} is already one of your filters.`,
+  moved: (label, dir, order) => `${label} moved ${dir}. Order: ${order}.`,
+  removed: (label) => `${label} removed`,
+  // live (§2.3, §4.4)
+  cameraOn: (order) => `Camera on. Filters: ${order}.`,
+  cameraOff: 'Camera off.',
+  flipFront: 'Using front camera.',
+  flipBack: 'Using back camera.',
+  flipUnknown: 'Switched camera.',
+  photoTaken: 'Photo taken.',
+  photoReady: 'Photo ready. Save it to your gallery.',
+  slow: 'Preview is simplified for speed. Your photo will be full quality.',
+  liveTimeout: ENGINE_MSG.liveTimeout,
+  liveFail: ENGINE_MSG.liveFail,
+  liveStopped: 'Live preview stopped. Try fewer filters, then tap Resume.',
+  // video (§2.12, §4.5)
+  locked: 'Not available while recording',
+  recStarted: 'Recording started.',
+  recStopped: (secs) => `Recording stopped, ${secs}.`,
+  recTenLeft: '10 seconds left.',
+  recFinishing: 'Finishing video…',
+  recLimit: 'Recording stopped at the 1-minute limit.',
+  recTooShort: 'That video was too short to keep. Try again.',
+  recFail: "Couldn't record a video. Try again, or take a photo.",
+  recPartial: "Recording stopped because of a problem. Here's what was saved.",
+  recPreviewStopped: 'Recording stopped early because the preview stopped.',
+  soundWaiting: 'Allow microphone access to record sound.',
+  soundOn: 'Sound on.',
+  soundOff: 'Sound off.',
+  sound: {
+    denied: 'Microphone is blocked, so videos will be silent. Allow it in site settings to record sound.',
+    none: 'No microphone was found, so videos will be silent.',
+    busy: 'The microphone is busy in another app, so videos will be silent.',
+  },
+  reviewNoSpace: "There isn't enough space to save this video in your gallery. Download it to keep it.",
+  reviewSaveFail: "Couldn't save this video. Download it to keep a copy.",
+  videoDownloaded: 'Video downloaded',
+  videoDiscarded: 'Video discarded',
 };
+
+const cap = (t) => t.charAt(0).toUpperCase() + t.slice(1);
 
 // ---------- tiny DOM helpers ----------
 const $ = (id) => document.getElementById(id);
 const el = {
+  toolbar: document.querySelector('header.toolbar'), main: $('main'),
   navStudio: $('nav-studio'), navGallery: $('nav-gallery'), galleryCount: $('gallery-count'), openRepair: $('open-repair'),
   banner: $('banner'), bannerText: $('banner-text'), bannerAction: $('banner-action'),
   viewStudio: $('view-studio'), viewGallery: $('view-gallery'),
-  start: $('start'), choose: $('choose-photo'), take: $('take-photo'), fileInput: $('file-input'),
+  start: $('start'), choose: $('choose-photo'), goLive: $('go-live'), fileInput: $('file-input'),
   engineStatus: $('engine-status'), engineProgress: $('engine-progress'), engineActions: $('engine-actions'),
   reload: $('reload-page'), engineRepair: $('engine-open-repair'),
-  studio: $('studio'), canvas: $('preview-canvas'), chip: $('updating-chip'), stageInfo: $('stage-info'),
-  controls: $('controls'), inkMode: $('ink-mode'), detail: $('detail'), contrast: $('contrast'),
+  studio: $('studio'), stage: $('stage'), canvas: $('preview-canvas'), chip: $('updating-chip'), stageInfo: $('stage-info'),
+  controls: $('controls'),
+  // movable blocks (Studio ⇄ Live)
+  layerSlot: $('layer-slot'), layerBar: $('layer-bar'), layerTray: $('layer-tray'), layerAdd: $('layer-add'),
+  pickerBlock: $('picker-block'), layerControls: $('layer-controls'), layerControlsLegend: $('layer-controls-legend'),
+  styleGroup: $('style-group'), stylePicker: $('style-picker'), styleHint: $('style-hint'),
+  styleMode: $('style-mode'), styleModeHelp: $('style-mode-help'),
+  strength: $('strength'), strengthOut: $('strength-out'), strengthHelp: $('strength-help'),
+  detailLabel: $('detail-label'), contrastLabel: $('contrast-label'),
+  detailHelp: $('detail-help'), contrastHelp: $('contrast-help'), detail: $('detail'), contrast: $('contrast'),
   detailOut: $('detail-out'), contrastOut: $('contrast-out'), compare: $('compare'), resetSliders: $('reset-sliders'),
-  save: $('save'), newPhoto: $('new-photo'),
+  save: $('save'), studioGoLive: $('studio-go-live'), newPhoto: $('new-photo'),
   exportAll: $('export-all'), galleryStatus: $('gallery-status'), grid: $('gallery-grid'), empty: $('gallery-empty'),
   goStudio: $('go-studio'), showMore: $('show-more'), galleryNote: $('gallery-note'),
-  camDialog: $('camera-dialog'), camVideo: $('camera-video'), camStatus: $('camera-status'), camCapture: $('camera-capture'),
-  camClose: $('camera-close'), camSwitch: $('camera-switch'), camChoose: $('camera-choose'),
-  detailDialog: $('detail-dialog'), detailTitle: $('detail-title'), detailImg: $('detail-img'), detailMeta: $('detail-meta'),
-  detailStatus: $('detail-status'), detailClose: $('detail-close'), detailDelete: $('detail-delete'),
+  // live
+  live: $('live'), liveStage: $('live-stage'), liveHeading: $('live-heading'), liveVideo: $('live-video'),
+  liveCanvas: $('live-canvas'), liveMessage: $('live-message'), liveMessageText: $('live-message-text'),
+  liveChoose: $('live-choose'), liveRetry: $('live-retry'), liveResume: $('live-resume'),
+  liveExit: $('live-exit'), liveStatus: $('live-status'), liveFlip: $('live-flip'),
+  recTimer: $('rec-timer'), recTime: $('rec-time'), recEnds: $('rec-ends'),
+  liveSheet: $('live-sheet'), liveAdjust: $('live-adjust'), liveAdjustPanel: $('live-adjust-panel'),
+  captureMode: $('capture-mode'), capturePhoto: $('capture-photo'), captureVideo: $('capture-video'),
+  captureUnsupported: $('capture-unsupported'), shutter: $('shutter'), liveSound: $('live-sound'), lockedDesc: $('locked-desc'),
+  // sheets
+  addDialog: $('add-dialog'), addClose: $('add-close'), addGroup: $('add-group'), addPicker: $('add-picker'),
+  reviewDialog: $('review-dialog'), reviewTitle: $('review-title'), reviewVideo: $('review-video'),
+  reviewInfo: $('review-info'), reviewNote: $('review-note'), reviewAlert: $('review-alert'),
+  reviewSave: $('review-save'), reviewDownload: $('review-download'), reviewDiscard: $('review-discard'),
+  detailDialog: $('detail-dialog'), detailTitle: $('detail-title'), detailImg: $('detail-img'), detailVideo: $('detail-video'),
+  detailMeta: $('detail-meta'), detailStatus: $('detail-status'), detailClose: $('detail-close'), detailDelete: $('detail-delete'),
   detailCompare: $('detail-compare'), detailRename: $('detail-rename'), detailEdit: $('detail-edit'),
   detailDownload: $('detail-download'), renameForm: $('rename-form'), renameInput: $('rename-input'), renameCancel: $('rename-cancel'),
   repairDialog: $('repair-dialog'), repairClose: $('repair-close'), repairEngine: $('repair-engine'), repairRestart: $('repair-restart'),
@@ -64,23 +153,47 @@ const el = {
   toasts: $('toasts'), announcer: $('announcer'),
 };
 
+// Where the movable blocks live in the Studio (restored when Live closes).
+const anchors = {
+  layerBar: el.layerBar.parentNode.insertBefore(document.createComment('layer-bar'), el.layerBar),
+  pickerBlock: el.pickerBlock.parentNode.insertBefore(document.createComment('picker-block'), el.pickerBlock),
+  layerControls: el.layerControls.parentNode.insertBefore(document.createComment('layer-controls'), el.layerControls),
+};
+
 // ---------- state ----------
 const state = {
   view: 'studio',
   engineReady: false,
   everReady: false,
-  photo: null,            // from loadPhoto(): {fullCanvas, preview, width, height, originalWidth, originalHeight, resized}
+  photo: null,            // from loadPhoto(): {fullCanvas, preview, width, height, originalWidth, originalHeight, resized, stampText}
   sketchPreview: null,    // ImageData of the latest preview render
   comparing: false,
-  style: 'pencil',
-  params: { detail: 50, contrast: 50, mode: 'lines' },
+  // One shared filter stack for Studio and Live, bottom (index 0, applied first) → top (G-contract §1).
+  stack: [{ style: DEFAULT_STYLE, strength: 100 }],
+  selected: 0,
+  shownGroup: 'sketch',   // group whose chips are shown (flows.md §2.4: the group switch only shows chips)
+  addGroup: 'sketch',
+  styleParams: {},        // style id -> {detail, contrast, mode?}; missing = 50 / 50 + first mode
   saving: false,
   settings: {},
   gallery: { items: [], before: null, done: false, loaded: false, urls: new Set() },
   pendingDeletes: new Map(),   // id -> timer
-  detail: null,                // {meta, sketchUrl, originalUrl}
-  camera: { stream: null, token: 0, facing: 'user' },
+  detail: null,                // {meta, sketchUrl, originalUrl, videoUrl}
+  live: {
+    open: false, token: 0, stream: null, facing: 'user', facingKnown: false, flipping: false,
+    loop: false, busy: false, firstFrame: false, edge: LIVE_EDGE, frameCanvas: makeCanvas(1, 1),
+    slow: false, slowCount: 0, fastCount: 0, slowAnnounced: false, statsTimer: null,
+    statusText: '', transient: '', transientUntil: 0, failMsg: '', failTimes: [], stopped: false,
+    returnFocus: null, adjustOpen: false, stamp: '',
+    captureMode: 'photo', videoSupported: false,
+    mic: null, micPending: false, micToken: 0,
+    recorder: null, recInterval: null, recWarned: false, recStopping: false, recThumb: null,
+    pendingExit: false, reviewDeferred: null,
+  },
+  review: null,                // {clip, url, posterUrl, title, ext, downloaded, saved, reason}
 };
+// Wave F code and tests read state.style: it is the selected filter's style.
+Object.defineProperty(state, 'style', { enumerable: true, get: () => state.stack[state.selected].style });
 
 // ---------- engine ----------
 const engine = new SketchEngine('/src/sketch.worker.js' + (DEBUG ? '?debug=1' : ''));
@@ -103,33 +216,35 @@ function onEngineStatus({ state: s, message }) {
   if (s === 'restarting') el.engineStatus.textContent = COPY.engineRestarting;
   if (s === 'ready') {
     el.engineStatus.textContent = COPY.engineReady;
-    if (!state.everReady) announce('Sketch engine ready.');
+    if (!state.everReady) announce('Image engine ready.');
     state.everReady = true;
-    if (!wasReady && state.photo) renderPreview();          // after a restart, redraw
+    if (!wasReady && state.photo && !state.live.open) renderPreview();          // after a restart, redraw
   }
   if (s === 'failed') {
     const text = state.everReady ? COPY.engineStopped : (message || COPY.engineFailed);
     el.engineStatus.textContent = state.everReady ? COPY.engineStopped : COPY.engineFailed;
     if (state.everReady) showBanner(text, 'Open Repair', openRepair);
     else announce(COPY.engineFailed);
+    if (state.live.open) stopLiveLoop(COPY.liveStopped);
   }
   if (el.repairDialog.open) refreshRepair();
 }
 
 function setStartEnabled(on) {
-  for (const b of [el.choose, el.take]) b.setAttribute('aria-disabled', on ? 'false' : 'true');
+  for (const b of [el.choose, el.goLive, el.studioGoLive]) b.setAttribute('aria-disabled', on ? 'false' : 'true');
   el.save.disabled = !on || state.saving;
 }
 
 // ---------- announcements, toasts, banner ----------
-let lastUpdateAnnounce = 0;
+let lastAnnounceAt = 0;
 function announce(text) {
+  lastAnnounceAt = Date.now();
   el.announcer.textContent = '';
   // next frame so screen readers notice a repeated message
   requestAnimationFrame(() => { el.announcer.textContent = text; });
 }
 
-function toast(text, { error = false, action, onAction, duration } = {}) {
+function toast(text, { error = false, action, onAction, onClose, duration } = {}) {
   const t = document.createElement('div');
   t.className = 'toast glass' + (error ? ' toast--error' : '');
   const span = document.createElement('span');
@@ -137,17 +252,17 @@ function toast(text, { error = false, action, onAction, duration } = {}) {
   span.textContent = text;
   t.append(span);
   let timer;
-  const close = () => { clearTimeout(timer); t.remove(); };
+  const close = (why) => { clearTimeout(timer); t.remove(); if (onClose) onClose(why); };
   if (action) {
     const b = document.createElement('button');
     b.type = 'button';
     b.className = 'btn';
     b.textContent = action;
-    b.addEventListener('click', () => { close(); onAction && onAction(); });
+    b.addEventListener('click', () => { close('action'); onAction && onAction(); });
     t.append(b);
   }
   el.toasts.append(t);
-  timer = setTimeout(close, duration || (error ? 8000 : action ? 6000 : 4000));
+  timer = setTimeout(() => close('timeout'), duration || (error ? 8000 : action ? 6000 : 4000));
   return { close };
 }
 
@@ -209,24 +324,35 @@ el.start.addEventListener('drop', (e) => {
 el.reload.addEventListener('click', () => location.reload());
 el.engineRepair.addEventListener('click', () => openRepair());
 
-async function openPhoto(input, { style, params } = {}) {
+/**
+ * Load a photo into the Studio. Options:
+ *   layers  — Edit Again: restore this stack (params written into the style slots)
+ *   stamp   — saved Digicam stampText to reuse
+ *   focus   — 'chip' (default), 'topPill', or 'save' (after the Live shutter)
+ */
+async function openPhoto(input, { layers, stamp, focus = 'chip' } = {}) {
   el.engineStatus.textContent = COPY.preparing;
+  // Digicam stamp date (F decision): file.lastModified for uploads, capture time for camera frames;
+  // Edit Again reuses the stamp saved with the item.
+  const takenAt = (typeof File !== 'undefined' && input instanceof File && input.lastModified)
+    ? new Date(input.lastModified) : new Date();
   try {
     const photo = await loadPhoto(input);
-    setPhoto(photo, { style, params });
+    photo.stampText = (typeof stamp === 'string' && stamp) || stampText(takenAt);
+    return setPhoto(photo, { layers, focus });
   } catch (err) {
     console.error(err);
     toast(err.name === 'DecodeError' ? err.message : "That file isn't a photo we can open. Try a JPEG or PNG.", { error: true });
+    return null;
   } finally {
     if (state.engineReady) el.engineStatus.textContent = COPY.engineReady;
   }
 }
 
-function setPhoto(photo, { style, params } = {}) {
+function setPhoto(photo, { layers, focus = 'chip' } = {}) {
   state.photo = photo;
   state.sketchPreview = null;
-  if (style) setStyle(style, { render: false });
-  if (params) setParams(params, { render: false });
+  if (layers) { restoreStack(layers); persistPrefs(); }
   el.canvas.width = photo.preview.width;
   el.canvas.height = photo.preview.height;
   el.canvas.getContext('2d').putImageData(photo.preview, 0, 0);
@@ -237,9 +363,14 @@ function setPhoto(photo, { style, params } = {}) {
   el.studio.hidden = false;
   showView('studio');
   el.save.disabled = !state.engineReady;
-  renderPreview();
-  const first = el.controls.querySelector('input[name="style"]:checked');
-  if (first) first.focus({ preventScroll: true });
+  const rendered = renderPreview();
+  if (focus === 'topPill') focusPill(state.selected);
+  else if (focus === 'save') el.save.focus({ preventScroll: true });
+  else {
+    const checked = el.stylePicker.querySelector('input[name="style"]:checked');   // focus → checked chip
+    if (checked) checked.focus({ preventScroll: true });
+  }
+  return { rendered };                                  // wrapped so `await openPhoto()` doesn't wait for the render
 }
 
 el.newPhoto.addEventListener('click', () => {
@@ -250,105 +381,652 @@ el.newPhoto.addEventListener('click', () => {
   el.choose.focus();
 });
 
-// ---------- style & sliders ----------
-function currentParams() {
-  const p = { detail: state.params.detail, contrast: state.params.contrast };
-  if (state.style === 'ink') p.mode = state.params.mode;
+// ---------- filters: model ----------
+// Catalog: src/style-catalog.js. Each style remembers its own {detail, contrast, mode}
+// (flows.md §2.5); Strength belongs to the filter position. A style appears at most once (G-D4);
+// Polaroid is always the top filter (G-contract §2).
+function styleOf(id) { return getStyle(id) || getStyle(DEFAULT_STYLE); }
+const clamp100 = (v) => Math.max(0, Math.min(100, Math.round(Number(v)) || 0));
+const sel = () => state.stack[state.selected];
+const labelOf = (id) => (getStyle(id) ? getStyle(id).label : UNKNOWN_STYLE_NAME);
+const orderText = (stack = state.stack) => stack.map((l) => labelOf(l.style)).join(', ');
+const inUseBy = (id, except = -1) => state.stack.findIndex((l, i) => i !== except && l.style === id);
+
+/** "'26 12 05" (F-contract §3). */
+function stampText(date) {
+  const d = date instanceof Date && !isNaN(date.getTime()) ? date : new Date();
+  const two = (n) => String(n).padStart(2, '0');
+  return `'${two(d.getFullYear() % 100)} ${two(d.getMonth() + 1)} ${two(d.getDate())}`;
+}
+
+/** The style's remembered values (created with defaults on first use). */
+function slot(id) {
+  const s = styleOf(id);
+  let p = state.styleParams[s.id];
+  if (!p) {
+    p = { detail: 50, contrast: 50 };
+    if (s.modes) p.mode = s.modes[0].value;
+    state.styleParams[s.id] = p;
+  }
   return p;
 }
 
-function setStyle(style, { render = true } = {}) {
-  if (!STYLE_NAMES[style]) style = 'pencil';
-  state.style = style;
-  const radio = document.getElementById('style-' + style);
-  if (radio) radio.checked = true;
-  el.inkMode.hidden = style !== 'ink';
-  el.canvas.setAttribute('aria-label', `${STYLE_NAMES[style]} sketch preview`);
-  if (render) { renderPreview(); persistPrefs(); }
+/** Merge (validated) values into a style's slot. */
+function writeSlot(id, values) {
+  const s = getStyle(id);
+  if (!s || !values || typeof values !== 'object') return;
+  const p = slot(s.id);
+  if (values.detail != null) p.detail = clamp100(values.detail);
+  if (values.contrast != null) p.contrast = clamp100(values.contrast);
+  if (s.modes && s.modes.some((m) => m.value === values.mode)) p.mode = values.mode;
 }
 
-function syncSlider(input, out, name) {
+/** Params sent to the worker for one style. `stamp` = Digicam date text for this image. */
+function paramsFor(id, stamp) {
+  const s = styleOf(id);
+  const p = slot(s.id);
+  const out = { detail: p.detail, contrast: p.contrast };
+  if (s.modes) out.mode = p.mode;
+  if (s.id === 'digicam' && out.mode === 'stamp') out.stampText = stamp || stampText(new Date());
+  return out;
+}
+
+/** The stack as the worker wants it: [{style, params, strength}] bottom → top. */
+function layersFor(stamp) {
+  return state.stack.map((l) => ({ style: l.style, params: paramsFor(l.style, stamp), strength: l.strength }));
+}
+const photoStamp = () => (state.photo && state.photo.stampText) || '';
+
+/** Keep the stack valid: known styles, no duplicates, ≤ 3, Polaroid on top, ≥ 1. */
+function normalizeStack(stack) {
+  const seen = new Set();
+  let out = [];
+  for (const l of Array.isArray(stack) ? stack : []) {
+    if (!l || !getStyle(l.style) || seen.has(l.style)) continue;
+    seen.add(l.style);
+    out.push({ style: l.style, strength: l.strength == null ? 100 : clamp100(l.strength) });
+  }
+  out = out.slice(-MAX_LAYERS);
+  const p = out.findIndex((l) => l.style === 'polaroid');
+  if (p >= 0 && p !== out.length - 1) out.push(out.splice(p, 1)[0]);
+  return out.length ? out : [{ style: DEFAULT_STYLE, strength: 100 }];
+}
+
+/** Edit Again / settings: [{style, params?, strength?}] → stack + slots, top filter selected. */
+function restoreStack(layers) {
+  for (const l of layers || []) if (l && l.params) writeSlot(l.style, l.params);
+  state.stack = normalizeStack(layers);
+  state.selected = state.stack.length - 1;
+  state.shownGroup = styleOf(sel().style).group;
+  renderFilters();
+}
+
+/** Noun for a set of layers (G-wren decision): "sketch" only if every filter is a Sketch style. */
+function nounFor(layers, mediaType = 'image') {
+  if (mediaType === 'video') return 'video';
+  if (layers.some((l) => !getStyle(l.style))) return 'item';
+  return layers.every((l) => getStyle(l.style).group === 'sketch') ? 'sketch' : 'photo';
+}
+/** "VHS + Glow photo"; unknown styles → "Saved image". */
+function nameFor(layers, mediaType = 'image') {
+  if (!layers.length || layers.some((l) => !getStyle(l.style))) return UNKNOWN_STYLE_NAME;
+  return `${layers.map((l) => labelOf(l.style)).join(' + ')} ${nounFor(layers, mediaType)}`;
+}
+/** Default title, always dated (G-D2): "VHS + Glow photo, 5 Dec 2026". */
+function defaultTitleFor(layers, mediaType, ms) { return `${nameFor(layers, mediaType)}, ${fmtDate(ms)}`; }
+
+// ---------- filters: UI (tray, chips, selected-filter controls) ----------
+function renderFilters() {
+  renderTray();
+  renderChips(el.stylePicker, state.shownGroup);
+  syncGroupRadios();
+  applyControls();
+  const noun = nounFor(state.stack);
+  el.stage.classList.toggle('stage--photo', noun !== 'sketch');
+  el.canvas.setAttribute('aria-label', `${nameFor(state.stack)} preview`);
+}
+
+function syncGroupRadios() {
+  const r = document.getElementById('style-group-' + state.shownGroup);
+  if (r) r.checked = true;
+}
+
+/**
+ * Tray (flows.md §2.10, Sable §12b). Live: horizontal, filter 1 on the left ("up" = right).
+ * Studio: vertical, top filter first ("up" = up); the badge number is set with counter-set.
+ */
+function renderTray() {
+  const inLive = state.live.open;
+  const n = state.stack.length;
+  const idx = state.stack.map((_, i) => i);
+  const order = inLive ? idx : idx.reverse();
+  el.layerTray.replaceChildren(...order.map((i) => pillFor(i, n, inLive)));
+  const full = n >= MAX_LAYERS;
+  el.layerAdd.setAttribute('aria-disabled', full ? 'true' : 'false');
+  if (full) el.layerAdd.setAttribute('aria-describedby', 'layer-add-desc');
+  else el.layerAdd.removeAttribute('aria-describedby');
+}
+
+function pillFor(i, n, inLive) {
+  const l = state.stack[i];
+  const label = labelOf(l.style);
+  const selected = i === state.selected;
+  const li = document.createElement('li');
+  li.className = 'layer-pill' + (selected ? ' is-selected' : '');
+  li.dataset.index = String(i);
+  li.style.setProperty('counter-set', `layer ${i + 1}`);          // badge = position in the stack (CSSOM, CSP-safe)
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'layer-pill__select';
+  b.dataset.act = 'select';
+  b.setAttribute('aria-pressed', selected ? 'true' : 'false');
+  if (selected) b.setAttribute('aria-current', 'true');
+  // Accessible name comes from the content so it contains the visible text (WCAG 2.5.3):
+  // "VHS, filter 1 of 2, strength 70 %" (flows.md pill.select; screen readers say "70 percent").
+  const name = document.createElement('span');
+  name.className = 'layer-pill__name';
+  name.textContent = label;
+  const pos = document.createElement('span');
+  pos.className = 'visually-hidden layer-pill__pos';
+  pos.textContent = `, filter ${i + 1} of ${n}, strength `;
+  const str = document.createElement('span');
+  str.className = 'layer-pill__strength';
+  str.textContent = `${l.strength} %`;
+  b.append(name, pos, str);
+  const actions = document.createElement('div');
+  actions.className = 'layer-pill__actions';
+  actions.hidden = !selected;                                     // actions only on the selected pill (G-D5)
+  const isPolaroid = l.style === 'polaroid';
+  const canDown = i > 0 && !isPolaroid;
+  const canUp = i < n - 1 && !isPolaroid && state.stack[i + 1].style !== 'polaroid';
+  const mk = (act, aria, icon) => {
+    const a = document.createElement('button');
+    a.type = 'button';
+    a.dataset.act = act;
+    a.setAttribute('aria-label', aria);
+    const ic = document.createElement('span');
+    ic.className = icon;
+    ic.setAttribute('aria-hidden', 'true');
+    a.append(ic);
+    return a;
+  };
+  if (canDown) actions.append(mk('down', `Move ${label} down`, `icon-chevron icon-chevron--${inLive ? 'left' : 'down'}`));
+  if (canUp) actions.append(mk('up', `Move ${label} up`, `icon-chevron icon-chevron--${inLive ? 'right' : 'up'}`));
+  if (n >= 2) actions.append(mk('remove', `Remove ${label}`, 'icon-close'));
+  li.append(b, actions);
+  return li;
+}
+
+function focusPill(i, act = 'select') {
+  const li = el.layerTray.querySelector(`li[data-index="${i}"]`);
+  if (!li) return;
+  const target = li.querySelector(`[data-act="${act}"]`) || li.querySelector('[data-act="select"]');
+  target.focus({ preventScroll: true });
+}
+
+el.layerTray.addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-act]');
+  if (!b) return;
+  const i = Number(b.closest('li').dataset.index);
+  const act = b.dataset.act;
+  if (act === 'select') selectLayer(i);
+  else if (act === 'up' || act === 'down') moveLayer(i, act);
+  else if (act === 'remove') removeLayer(i);
+});
+
+function selectLayer(i) {
+  if (i === state.selected) return;
+  state.selected = i;
+  state.shownGroup = styleOf(sel().style).group;
+  renderFilters();
+  focusPill(i);
+  persistPrefs();
+}
+
+function moveLayer(i, dir) {
+  const j = dir === 'up' ? i + 1 : i - 1;
+  const n = state.stack.length;
+  if (j < 0 || j >= n) return;
+  if (state.stack[i].style === 'polaroid' || state.stack[j].style === 'polaroid') return;
+  [state.stack[i], state.stack[j]] = [state.stack[j], state.stack[i]];
+  state.selected = j;
+  renderFilters();
+  // Keep focus on the same action; if it is gone, the other move button, else the pill (flows.md §2.10).
+  const li = el.layerTray.querySelector(`li[data-index="${j}"]`);
+  const other = dir === 'up' ? 'down' : 'up';
+  (li.querySelector(`[data-act="${dir}"]`) || li.querySelector(`[data-act="${other}"]`) || li.querySelector('[data-act="select"]')).focus();
+  announce(COPY.moved(labelOf(state.stack[j].style), dir, orderText()));
+  filtersChanged();
+}
+
+function removeLayer(i) {
+  if (state.stack.length < 2) return;
+  const [removed] = state.stack.splice(i, 1);
+  state.selected = Math.min(i, state.stack.length - 1);         // the next one, else the previous one
+  state.shownGroup = styleOf(sel().style).group;
+  renderFilters();
+  focusPill(state.selected);
+  filtersChanged();
+  const label = labelOf(removed.style);
+  toast(COPY.removed(label), {
+    action: 'Undo', duration: 6000,
+    onAction: () => {
+      if (state.stack.length >= MAX_LAYERS || inUseBy(removed.style) >= 0) return;
+      const at = Math.min(i, state.stack.length);
+      state.stack.splice(at, 0, removed);
+      state.stack = normalizeStack(state.stack);
+      state.selected = state.stack.findIndex((l) => l.style === removed.style);
+      state.shownGroup = styleOf(removed.style).group;
+      renderFilters();
+      focusPill(state.selected);
+      filtersChanged();
+      announce(`${label} is back.`);
+    },
+  });
+}
+
+/** Add a filter on top (or just under Polaroid). Returns true when added. */
+function addLayer(id) {
+  const s = getStyle(id);
+  if (!s) return false;
+  if (state.stack.length >= MAX_LAYERS) { liveNote(COPY.limit); announce(COPY.limit); return false; }
+  if (inUseBy(id) >= 0) { announce(COPY.inUse(s.label)); return false; }
+  const layer = { style: id, strength: 100 };
+  const top = state.stack[state.stack.length - 1];
+  let msg = COPY.added(s.label, state.stack.length + 1);
+  if (top.style === 'polaroid' && id !== 'polaroid') {
+    state.stack.splice(state.stack.length - 1, 0, layer);
+    msg = COPY.addedUnderPolaroid(s.label);
+    liveNote(msg);
+  } else {
+    state.stack.push(layer);
+  }
+  state.selected = state.stack.indexOf(layer);
+  state.shownGroup = s.group;
+  renderFilters();
+  filtersChanged();
+  announce(msg);
+  return true;
+}
+
+/** Chip in the main picker: change the selected filter's style (swap). */
+function setLayerStyle(id) {
+  const s = getStyle(id);
+  if (!s || id === sel().style) return;
+  if (inUseBy(id, state.selected) >= 0) {
+    announce(COPY.inUse(s.label));
+    renderChips(el.stylePicker, state.shownGroup);              // put the check back on the current style
+    const r = document.getElementById('style-' + id);
+    if (r) r.focus({ preventScroll: true });
+    return;
+  }
+  sel().style = id;
+  if (id === 'polaroid' && state.selected !== state.stack.length - 1) {
+    const [p] = state.stack.splice(state.selected, 1);
+    state.stack.push(p);
+    state.selected = state.stack.length - 1;
+    liveNote(COPY.polaroidTop);
+    announce(COPY.polaroidTop);
+  }
+  renderTray();
+  renderChips(el.stylePicker, state.shownGroup);
+  applyControls();
+  const noun = nounFor(state.stack);
+  el.stage.classList.toggle('stage--photo', noun !== 'sketch');
+  el.canvas.setAttribute('aria-label', `${nameFor(state.stack)} preview`);
+  filtersChanged();
+}
+
+/**
+ * Chip grid (Wave F markup + Wave G in-use state). Main picker: radios name="style", ids style-<id>.
+ * Add sheet: name="add-style", ids add-style-<id>, nothing checked.
+ */
+function renderChips(container, groupId, { prefix = '', name = 'style' } = {}) {
+  const legend = container.querySelector('legend');
+  const isMain = container === el.stylePicker;
+  const current = sel().style;
+  const group = GROUPS.find((g) => g.id === groupId) || GROUPS[0];
+  legend.textContent = isMain ? `Style for ${labelOf(current)}` : `${group.label} styles`;
+  // Same group already shown: update checked / in-use in place. Rebuilding would replay the chips'
+  // fade-in animation and drop the focused element (found by axe: mid-fade text failed contrast).
+  if (container.dataset.group === group.id && container.querySelector('.chip')) {
+    for (const input of container.querySelectorAll('.chip input')) {
+      const s = getStyle(input.value);
+      const inUse = isMain ? inUseBy(s.id, state.selected) >= 0 : inUseBy(s.id) >= 0;
+      const chip = input.closest('.chip');
+      chip.classList.toggle('is-in-use', inUse);
+      input.checked = isMain && s.id === current;
+      if (inUse) input.setAttribute('aria-disabled', 'true'); else input.removeAttribute('aria-disabled');
+      const label = chip.querySelector('label');
+      let tag = label.querySelector('.chip__tag');
+      if (inUse && !tag) {
+        tag = document.createElement('span');
+        tag.className = 'chip__tag';
+        tag.setAttribute('aria-hidden', 'true');
+        tag.textContent = COPY.inUseTag;
+        label.append(tag);
+      } else if (!inUse && tag) tag.remove();
+      chip.querySelector('.chip__hint').textContent = inUse ? COPY.inUseHint : s.hint;
+    }
+    if (isMain) el.styleHint.textContent = styleOf(current).hint;
+    return;
+  }
+  const chips = stylesInGroup(group.id).map((s) => {
+    const inUse = isMain ? inUseBy(s.id, state.selected) >= 0 : inUseBy(s.id) >= 0;
+    const div = document.createElement('div');
+    div.className = 'chip' + (inUse ? ' is-in-use' : '');
+    const input = document.createElement('input');
+    input.type = 'radio';
+    input.name = name;
+    input.id = `${prefix}style-${s.id}`;
+    input.value = s.id;
+    input.checked = isMain && s.id === current;
+    input.setAttribute('aria-describedby', `${prefix}hint-${s.id}`);
+    if (inUse) input.setAttribute('aria-disabled', 'true');
+    const label = document.createElement('label');      // must directly follow the input (CSS: input + label)
+    label.htmlFor = input.id;
+    const sw = document.createElement('span');
+    sw.className = `chip__swatch chip__swatch--${s.id}`;
+    sw.setAttribute('aria-hidden', 'true');
+    const nm = document.createElement('span');
+    nm.className = 'chip__name';
+    nm.textContent = s.label;
+    label.append(sw, nm);
+    if (inUse) {
+      const tag = document.createElement('span');
+      tag.className = 'chip__tag';
+      tag.setAttribute('aria-hidden', 'true');
+      tag.textContent = COPY.inUseTag;
+      label.append(tag);
+    }
+    const hint = document.createElement('span');
+    hint.className = 'chip__hint visually-hidden';
+    hint.id = `${prefix}hint-${s.id}`;
+    hint.textContent = inUse ? COPY.inUseHint : s.hint;
+    div.append(input, label, hint);
+    return div;
+  });
+  container.replaceChildren(legend, ...chips);
+  container.dataset.group = group.id;
+  if (isMain) {
+    el.styleHint.textContent = styleOf(current).hint;
+    if (state.live.open) {
+      const c = container.querySelector('input:checked');
+      if (c) c.closest('.chip').scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+    }
+  }
+}
+
+el.styleGroup.addEventListener('change', (e) => {
+  if (e.target.name !== 'style-group') return;
+  state.shownGroup = e.target.value;
+  renderChips(el.stylePicker, state.shownGroup);       // shows chips only; no filter changes (flows.md §2.4)
+});
+el.stylePicker.addEventListener('change', (e) => {
+  if (e.target.name === 'style') setLayerStyle(e.target.value);
+});
+el.stylePicker.addEventListener('click', (e) => {
+  // Pressing an in-use chip (already checked radios fire no change) still explains itself.
+  const input = e.target.closest('.chip') && e.target.closest('.chip').querySelector('input');
+  if (input && input.getAttribute('aria-disabled') === 'true' && e.detail > 0) announce(COPY.inUse(labelOf(input.value)));
+});
+
+/** Selected-filter controls (flows.md §2.11). */
+function applyControls() {
+  const l = sel();
+  const s = styleOf(l.style);
+  const p = slot(s.id);
+  el.layerControlsLegend.textContent = `${s.label} settings`;
+  el.strength.value = String(l.strength);
+  el.strengthHelp.textContent = s.id === 'polaroid' ? COPY.strengthHelpPolaroid : COPY.strengthHelp;
+  const [l1, l2] = s.sliders;
+  el.detailLabel.textContent = l1;
+  el.contrastLabel.textContent = l2;
+  el.detailHelp.textContent = (s.help && s.help[0]) || '';
+  el.contrastHelp.textContent = (s.help && s.help[1]) || '';
+  el.detail.value = String(p.detail);
+  el.contrast.value = String(p.contrast);
+  el.resetSliders.setAttribute('aria-label', `Reset ${s.label} settings`);
+  renderModes(s);
+  syncSliders();
+}
+
+/** Fill #style-mode from the catalog; hidden (with inert placeholders, BUG F-02) for styles without modes. */
+function renderModes(s) {
+  const legend = el.styleMode.querySelector('legend');
+  if (!s.modes) {
+    const ph = ['', ''].map(() => {
+      const div = document.createElement('div');
+      div.className = 'segmented__option';
+      const input = document.createElement('input');
+      input.type = 'radio';
+      input.name = 'style-mode-placeholder';
+      input.disabled = true;
+      input.tabIndex = -1;
+      const label = document.createElement('label');
+      label.textContent = ' ';
+      div.append(input, label);
+      return div;
+    });
+    el.styleMode.hidden = true;
+    el.styleModeHelp.hidden = true;
+    el.styleModeHelp.textContent = '';
+    el.styleMode.replaceChildren(legend, ...ph);
+    return;
+  }
+  legend.textContent = s.modeLegend || `${s.label} options`;
+  const current = slot(s.id).mode;
+  const opts = s.modes.map((m) => {
+    const div = document.createElement('div');
+    div.className = 'segmented__option';
+    const input = document.createElement('input');
+    input.type = 'radio';
+    input.name = 'style-mode';
+    input.id = `${s.id}-${m.value}`;          // ink-lines, ink-fill, digicam-stamp, digicam-clean
+    input.value = m.value;
+    input.checked = m.value === current;
+    const label = document.createElement('label');
+    label.htmlFor = input.id;
+    label.textContent = m.label;
+    div.append(input, label);
+    return div;
+  });
+  el.styleMode.replaceChildren(legend, ...opts);
+  el.styleMode.hidden = false;
+  syncModeHelp(s);
+}
+function syncModeHelp(s = styleOf(sel().style)) {
+  const m = s.modes && s.modes.find((x) => x.value === slot(s.id).mode);
+  el.styleModeHelp.textContent = m ? m.help || '' : '';
+  el.styleModeHelp.hidden = !m;
+}
+
+function syncSlider(input, out, text) {
   const v = Number(input.value);
   out.textContent = String(v);
-  input.setAttribute('aria-valuetext', `${name} ${v} of 100`);
+  input.setAttribute('aria-valuetext', text(v));
   input.style.setProperty('--pct', `${v}%`);
 }
-
-function setParams(p, { render = true } = {}) {
-  const clamp = (v) => Math.max(0, Math.min(100, Math.round(Number(v)) || 0));
-  if (p.detail != null) state.params.detail = clamp(p.detail);
-  if (p.contrast != null) state.params.contrast = clamp(p.contrast);
-  if (p.mode === 'lines' || p.mode === 'fill') state.params.mode = p.mode;
-  el.detail.value = String(state.params.detail);
-  el.contrast.value = String(state.params.contrast);
-  document.getElementById(state.params.mode === 'fill' ? 'ink-fill' : 'ink-lines').checked = true;
-  syncSlider(el.detail, el.detailOut, 'Detail');
-  syncSlider(el.contrast, el.contrastOut, 'Contrast');
-  if (render) { renderPreview(); persistPrefs(); }
+function syncSliders() {
+  const s = styleOf(sel().style);
+  const [l1, l2] = s.sliders;
+  syncSlider(el.detail, el.detailOut, (v) => `${l1} ${v} of 100`);
+  syncSlider(el.contrast, el.contrastOut, (v) => `${l2} ${v} of 100`);
+  syncSlider(el.strength, el.strengthOut, (v) => `${s.label} strength ${v} percent`);
+  el.strengthOut.textContent = `${el.strength.value} %`;
 }
 
-el.controls.addEventListener('submit', (e) => e.preventDefault());
-el.controls.addEventListener('change', (e) => {
-  const t = e.target;
-  if (t.name === 'style') setStyle(t.value);
-  else if (t.name === 'ink-mode') setParams({ mode: t.value });
-  else if (t === el.detail || t === el.contrast) flushSlider();    // release: render now
+el.styleMode.addEventListener('change', (e) => {
+  if (e.target.name !== 'style-mode') return;
+  writeSlot(sel().style, { mode: e.target.value });
+  syncModeHelp();
+  filtersChanged();
 });
 
 let sliderTimer = null;
+function readSliders() {
+  const p = slot(sel().style);
+  p.detail = clamp100(el.detail.value);
+  p.contrast = clamp100(el.contrast.value);
+  const before = sel().strength;
+  sel().strength = clamp100(el.strength.value);
+  if (before !== sel().strength) updatePillStrength();
+}
+function updatePillStrength() {
+  const i = state.selected;
+  const l = sel();
+  const li = el.layerTray.querySelector(`li[data-index="${i}"]`);
+  if (!li) return;
+  li.querySelector('.layer-pill__strength').textContent = `${l.strength} %`;
+}
 function onSliderInput() {
-  syncSlider(el.detail, el.detailOut, 'Detail');
-  syncSlider(el.contrast, el.contrastOut, 'Contrast');
-  state.params.detail = Number(el.detail.value);
-  state.params.contrast = Number(el.contrast.value);
+  syncSliders();
+  readSliders();
+  if (state.live.open) { persistPrefs(); return; }          // Live: the next camera frame uses the values
   clearTimeout(sliderTimer);
   sliderTimer = setTimeout(flushSlider, DEBOUNCE_MS);
 }
 function flushSlider() {
   clearTimeout(sliderTimer);
   sliderTimer = null;
-  state.params.detail = Number(el.detail.value);
-  state.params.contrast = Number(el.contrast.value);
-  renderPreview();
-  persistPrefs();
+  readSliders();
+  filtersChanged();
 }
-el.detail.addEventListener('input', onSliderInput);
-el.contrast.addEventListener('input', onSliderInput);
-el.resetSliders.addEventListener('click', () => setParams({ detail: 50, contrast: 50 }));
+for (const s of [el.detail, el.contrast, el.strength]) {
+  s.addEventListener('input', onSliderInput);
+  s.addEventListener('change', flushSlider);                // release: render now
+}
+el.controls.addEventListener('submit', (e) => e.preventDefault());
+// Reset: Strength 100 %, sliders 50 / 50, mode unchanged (flows.md §2.11).
+el.resetSliders.addEventListener('click', () => {
+  writeSlot(sel().style, { detail: 50, contrast: 50 });
+  sel().strength = 100;
+  applyControls();
+  updatePillStrength();
+  filtersChanged();
+});
+
+/** Something about the filters changed: re-render the Studio preview (Live picks it up next frame). */
+function filtersChanged() {
+  persistPrefs();
+  if (!state.live.open) renderPreview();
+}
 
 let prefsTimer = null;
 function persistPrefs() {
   clearTimeout(prefsTimer);
   prefsTimer = setTimeout(() => {
-    db.setSetting('lastStyle', state.style).catch(() => {});
-    db.setSetting('lastParams', { ...state.params }).catch(() => {});
+    db.setSetting('stack', state.stack.map((l) => ({ style: l.style, strength: l.strength }))).catch(() => {});
+    db.setSetting('style', sel().style).catch(() => {});                 // Wave F key, kept for older code
+    db.setSetting('styleParams', JSON.parse(JSON.stringify(state.styleParams))).catch(() => {});
   }, 600);
 }
 
-// ---------- preview rendering ----------
+/** Restore settings; falls back to Wave F `style` and pre-F `lastStyle` / `lastParams`. */
+function restorePrefs(settings) {
+  const sp = settings.styleParams;
+  if (sp && typeof sp === 'object') {
+    for (const [id, v] of Object.entries(sp)) writeSlot(id, v);
+  } else if (settings.lastParams && getStyle(settings.lastStyle)) {
+    writeSlot(settings.lastStyle, settings.lastParams);
+  }
+  if (Array.isArray(settings.stack) && settings.stack.length) {
+    state.stack = normalizeStack(settings.stack);
+    const i = state.stack.findIndex((l) => l.style === settings.style);
+    state.selected = i >= 0 ? i : state.stack.length - 1;
+  } else {
+    const style = settings.style || settings.lastStyle;
+    if (getStyle(style)) state.stack = [{ style, strength: 100 }];
+    state.selected = 0;
+  }
+  state.shownGroup = styleOf(sel().style).group;
+  renderFilters();
+}
+
+// ---------- Add a filter sheet (S2a) ----------
+let addTrigger = null;
+el.layerAdd.addEventListener('click', () => {
+  if (state.stack.length >= MAX_LAYERS) { liveNote(COPY.limit); announce(COPY.limit); return; }
+  addTrigger = el.layerAdd;
+  state.addGroup = state.shownGroup;
+  const r = document.getElementById('add-group-' + state.addGroup);
+  if (r) r.checked = true;
+  renderChips(el.addPicker, state.addGroup, { prefix: 'add-', name: 'add-style' });
+  el.addDialog.showModal();
+  const first = el.addPicker.querySelector('input:not([aria-disabled="true"])') || el.addPicker.querySelector('input');
+  if (first) first.focus();
+});
+el.addClose.addEventListener('click', () => el.addDialog.close());
+el.addDialog.addEventListener('close', () => {
+  if (addTrigger && addTrigger.isConnected) addTrigger.focus();
+  addTrigger = null;
+});
+el.addGroup.addEventListener('change', (e) => {
+  if (e.target.name !== 'add-group') return;
+  state.addGroup = e.target.value;
+  renderChips(el.addPicker, state.addGroup, { prefix: 'add-', name: 'add-style' });
+});
+// In the sheet, arrow keys only move between chips; a click/tap or Enter/Space adds the focused style.
+function addFromSheet(input) {
+  if (!input) return;
+  if (input.getAttribute('aria-disabled') === 'true') { announce(COPY.inUse(labelOf(input.value))); return; }
+  if (addLayer(input.value)) {
+    addTrigger = null;
+    el.addDialog.close();
+    focusPill(state.selected);
+  }
+}
+el.addPicker.addEventListener('click', (e) => {
+  if (e.detail === 0) return;                              // keyboard-generated click from arrow keys
+  const chip = e.target.closest('.chip');
+  if (chip) { e.preventDefault(); addFromSheet(chip.querySelector('input')); }
+});
+el.addPicker.addEventListener('keydown', (e) => {
+  if ((e.key === 'Enter' || e.key === ' ') && e.target.name === 'add-style') { e.preventDefault(); addFromSheet(e.target); }
+});
+
+// ---------- preview rendering (Studio) ----------
+/** One filter at 100 % uses the Wave F render path (same output); stacks use renderStack. */
+function runRender(layers, imageData, opts) {
+  if (layers.length === 1 && layers[0].strength === 100) {
+    return engine.render(layers[0].style, layers[0].params, imageData, opts);
+  }
+  return engine.renderStack(layers, imageData, opts);
+}
+
 let renderGen = 0;
 let chipTimer = null;
+let lastUpdateAnnounce = 0;
 async function renderPreview() {
-  if (!state.photo || !state.engineReady) return;
+  if (!state.photo || !state.engineReady || state.live.open) return;
   const gen = ++renderGen;
   clearTimeout(chipTimer);
   chipTimer = setTimeout(() => { if (gen === renderGen) el.chip.hidden = false; }, CHIP_DELAY_MS);
   try {
-    const out = await engine.render(state.style, currentParams(), state.photo.preview);
+    const out = await runRender(layersFor(photoStamp()), state.photo.preview);
     if (gen !== renderGen) return;
     state.sketchPreview = out;
     if (!state.comparing) drawPreview(out);
     const now = Date.now();
-    if (now - lastUpdateAnnounce > 2000) { lastUpdateAnnounce = now; announce('Sketch updated'); }
+    // "Preview updated" at most once per 2 s, never within 1 s of another announcement (flows.md §5).
+    if (now - lastUpdateAnnounce > 2000 && now - lastAnnounceAt > 1000) {
+      lastUpdateAnnounce = now;
+      announce(COPY.previewUpdated);
+    }
   } catch (err) {
     if (err.name === 'StaleRenderError' || err.name === 'EngineResetError') return;
     console.error(err);
-    if (gen === renderGen) {
-      toast(err.name === 'EngineTimeoutError' || err.name === 'EngineCrashError' ? err.message : COPY.renderFail, { error: true });
-    }
+    if (gen === renderGen) toast(renderErrorText(err), { error: true });
   } finally {
     if (gen === renderGen) { clearTimeout(chipTimer); el.chip.hidden = true; }
   }
+}
+
+function renderErrorText(err) {
+  if (err.name === 'EngineTimeoutError') return COPY.engineTimeout;
+  if (err.name === 'EngineCrashError') return ENGINE_MSG.crashed;
+  if (err.message === ENGINE_MSG.badStack) return COPY.badStack;
+  return COPY.renderFail;
 }
 
 function drawPreview(imageData) {
@@ -373,24 +1051,34 @@ function bindHold(button, onDown, onUp) {
   button.addEventListener('blur', up);
   button.addEventListener('click', (e) => e.preventDefault());
 }
+/** Compare: show the original centred inside the current stage size so nothing jumps (Polaroid is larger). */
+function drawOriginalCentred() {
+  const src = state.photo.preview;
+  const out = state.sketchPreview;
+  if (!out || (out.width === src.width && out.height === src.height)) { drawPreview(src); return; }
+  const ctx = el.canvas.getContext('2d');
+  ctx.clearRect(0, 0, el.canvas.width, el.canvas.height);
+  ctx.putImageData(src, Math.max(0, Math.round((el.canvas.width - src.width) / 2)),
+    Math.max(0, Math.round((el.canvas.height - src.height) / 2)));
+}
 bindHold(el.compare,
-  () => { if (!state.photo) return; state.comparing = true; drawPreview(state.photo.preview); },
+  () => { if (!state.photo) return; state.comparing = true; drawOriginalCentred(); },
   () => { state.comparing = false; if (state.sketchPreview) drawPreview(state.sketchPreview); });
 
-// ---------- save ----------
+// ---------- save (photo) ----------
 el.save.addEventListener('click', saveCurrent);
 async function saveCurrent() {
   if (state.saving || !state.photo || !state.engineReady) return;
   state.saving = true;
   el.save.disabled = true;
   el.save.textContent = 'Saving…';
-  const style = state.style;
-  const params = currentParams();
+  const layers = layersFor(photoStamp());               // the filters captured when Save was pressed
+  const noun = nounFor(layers);
   try {
     const p = state.photo;
     // Full-size render (≤ 2048 px), not superseded by slider previews.
     const full = canvasImageData(p.fullCanvas);
-    const out = await engine.render(style, params, full, { supersede: false, transfer: true, timeoutMs: SAVE_TIMEOUT_MS });
+    const out = await runRender(layers, full, { supersede: false, transfer: true, timeoutMs: SAVE_TIMEOUT_MS });
     const sketchCanvas = imageDataToCanvas(out);
     // Create every Blob BEFORE the IndexedDB transaction (skill indexeddb-transactions-blobs).
     const [original, sketch, thumb] = await Promise.all([
@@ -398,8 +1086,10 @@ async function saveCurrent() {
       toBlob(sketchCanvas, 'image/png'),
       toBlob(thumbCanvas(sketchCanvas), 'image/jpeg', 0.8),
     ]);
+    const top = layers[layers.length - 1];
     await db.saveSketch({
-      original, sketch, thumb, style, params,
+      original, sketch, thumb, style: top.style, params: top.params, layers,
+      title: defaultTitleFor(layers, 'image', Date.now()),
       width: sketchCanvas.width, height: sketchCanvas.height,
       opencvVersion: engine.version || '4.13.0',
     });
@@ -411,13 +1101,13 @@ async function saveCurrent() {
   } catch (err) {
     console.error(err);
     if (err.name === 'QuotaExceededError') {
-      toast(db.MESSAGES.quota, { error: true, action: 'Open Repair', onAction: openRepair });
+      toast(COPY.quota, { error: true, action: 'Open Repair', onAction: openRepair });
     } else if (err.name === 'EngineTimeoutError' || err.name === 'EngineCrashError') {
-      toast(err.message, { error: true });
+      toast(renderErrorText(err), { error: true });
     } else if (err.name === 'UnavailableError') {
-      toast(db.MESSAGES.unavailable, { error: true });
+      toast(COPY.unavailable, { error: true });
     } else {
-      toast(COPY.saveFail, { error: true });
+      toast(COPY.saveFail(noun), { error: true });
     }
   } finally {
     state.saving = false;
@@ -434,71 +1124,573 @@ async function maybeRequestPersistence() {
   } catch (_) { /* informational only */ }
 }
 
-// ---------- camera ----------
-el.take.addEventListener('click', (e) => { if (guardReady(e)) openCamera(); });
-el.camClose.addEventListener('click', () => el.camDialog.close());
-el.camChoose.addEventListener('click', () => { el.camDialog.close(); el.fileInput.click(); });
-el.camDialog.addEventListener('close', () => {
-  state.camera.token++;
-  stopStream(state.camera.stream);
-  state.camera.stream = null;
-  el.camVideo.srcObject = null;
-  el.take.focus();
+// ---------- Live camera (S2: flows.md §1.2, §2.3; G-contract §3, §5) ----------
+const L = state.live;
+
+el.goLive.addEventListener('click', (e) => { if (guardReady(e)) openLive(el.goLive); });
+el.studioGoLive.addEventListener('click', (e) => { if (guardReady(e)) openLive(el.studioGoLive); });
+
+function setInertOutside(on) {
+  for (const n of [el.toolbar, el.main]) n.inert = on;
+}
+
+function openLive(trigger) {
+  if (L.open || !state.engineReady) return;
+  L.open = true;
+  L.returnFocus = trigger;
+  L.stamp = stampText(new Date());                     // Digicam date in Live = today (capture time)
+  L.failTimes = []; L.failMsg = ''; L.transient = ''; L.stopped = false;
+  L.slow = false; L.slowCount = 0; L.fastCount = 0; L.slowAnnounced = false; L.edge = LIVE_EDGE;
+  L.pendingExit = false;
+  // One shared set of filters: move the tray, picker and controls into Live (DOM order = tab order).
+  el.live.insertBefore(el.layerBar, el.liveSheet);
+  el.liveSheet.insertBefore(el.pickerBlock, el.liveAdjust);
+  el.liveAdjustPanel.append(el.layerControls);
+  el.styleHint.hidden = true;                           // hint line hidden in Live (radio descriptions remain)
+  // Capture: Photo every time; Sound off every time (flows.md §2.12).
+  L.videoSupported = recordingSupported(el.liveCanvas);
+  el.captureMode.hidden = !L.videoSupported;
+  el.captureUnsupported.hidden = L.videoSupported;
+  el.capturePhoto.checked = true;
+  setCaptureMode('photo');
+  setSoundUi(false);
+  applyAdjustLayout();
+  el.live.hidden = false;
+  setInertOutside(true);
+  renderFilters();
+  engine.resetLiveStats();
+  clearInterval(L.statsTimer);
+  L.statsTimer = setInterval(checkLiveSpeed, 1000);
+  el.liveHeading.focus();
+  startLiveCamera();
+}
+
+/** Leave Live. While recording, stop first and open the review; exit after it closes (flows.md §2.12 item 5). */
+function closeLive({ restoreFocus = true, silent = false } = {}) {
+  if (!L.open) return;
+  if (L.recorder) { L.pendingExit = { restoreFocus, silent }; stopRecording({ reason: 'exit' }); return; }
+  if (el.reviewDialog.open) { L.pendingExit = { restoreFocus, silent }; return; }
+  L.open = false;
+  L.pendingExit = false;
+  L.token++;
+  stopLiveLoop();
+  stopStream(L.stream);
+  L.stream = null;
+  el.liveVideo.srcObject = null;
+  stopMic();
+  clearInterval(L.statsTimer);
+  engine.resetLiveStats();
+  if (el.addDialog.open) el.addDialog.close();
+  anchors.layerBar.before(el.layerBar);
+  anchors.pickerBlock.before(el.pickerBlock);
+  anchors.layerControls.before(el.layerControls);
+  el.styleHint.hidden = false;
+  el.live.hidden = true;
+  setInertOutside(false);
+  hideLiveMessage();
+  renderFilters();
+  if (state.photo) renderPreview();                      // filters may have changed in Live
+  if (!silent) announce(COPY.cameraOff);
+  if (restoreFocus && L.returnFocus && L.returnFocus.isConnected && !L.returnFocus.closest('[hidden]')) L.returnFocus.focus();
+  else if (restoreFocus) (state.photo ? el.studioGoLive : el.goLive).focus();
+}
+el.liveExit.addEventListener('click', () => closeLive());
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape' || !L.open) return;
+  if (el.addDialog.open || el.reviewDialog.open) return;   // Esc closes the sheet first
+  e.preventDefault();
+  closeLive();
 });
-el.camSwitch.addEventListener('click', () => {
-  state.camera.facing = state.camera.facing === 'user' ? 'environment' : 'user';
-  stopStream(state.camera.stream);
-  state.camera.stream = null;
-  startCameraInDialog();
-});
-el.camCapture.addEventListener('click', async () => {
+
+// --- camera states ---
+function showLiveMessage(text, actions = []) {
+  el.liveMessageText.textContent = text;
+  el.liveMessageText.setAttribute('role', 'alert');
+  el.liveChoose.hidden = !actions.includes('choose');
+  el.liveRetry.hidden = !actions.includes('retry');
+  el.liveResume.hidden = !actions.includes('resume');
+  el.liveMessage.hidden = false;
+  setStatus('');
+}
+function hideLiveMessage() { el.liveMessage.hidden = true; el.liveMessageText.textContent = ''; }
+el.liveChoose.addEventListener('click', () => { closeLive({ restoreFocus: false }); el.fileInput.click(); });
+el.liveRetry.addEventListener('click', () => startLiveCamera());
+el.liveResume.addEventListener('click', () => startLiveCamera());
+
+async function startLiveCamera({ switching = false } = {}) {
+  const token = ++L.token;
+  stopLiveLoop();
+  L.firstFrame = false;
+  L.stopped = false;
+  L.failTimes = [];
+  L.failMsg = '';
+  setShutterReady(false);
+  hideLiveMessage();
+  stopStream(L.stream);
+  L.stream = null;
+  if (!cameraSupported()) { showLiveMessage(CAM.insecure, ['choose']); return; }
+  setStatus(switching ? CAM.switching : CAM.waiting);
   try {
-    const frame = captureFrame(el.camVideo);
-    el.camVideo.classList.add('flash');
-    el.camDialog.close();                   // stops all tracks
-    await openPhoto(frame);
+    const stream = await startCamera(el.liveVideo, { facingMode: L.facing });
+    if (token !== L.token || !L.open) { stopStream(stream); return; }
+    L.stream = stream;
+    const track = stream.getVideoTracks()[0];
+    if (track) track.addEventListener('ended', () => { if (L.stream === stream && L.open) onCameraEnded(); });
+    const facing = trackFacing(stream);
+    L.facingKnown = Boolean(facing);
+    if (facing) L.facing = facing;
+    // Mirror the on-screen preview only for the front camera (orchestrator decision a). The canvas
+    // pixels, photos and recordings stay unmirrored; captureStream() ignores CSS transforms.
+    el.liveCanvas.style.transform = L.facing === 'user' ? 'scaleX(-1)' : '';
+    L.flipping = switching;
+    if (!switching) setStatus(CAM.starting);
+    countCameras().then((n) => { if (token === L.token) el.liveFlip.hidden = n < 2; });
+    startLiveLoop();
   } catch (err) {
-    el.camStatus.textContent = err.message;
+    if (token !== L.token || !L.open) return;
+    console.warn('camera', err);
+    showLiveMessage(cameraErrorMessage(err), cameraErrorActions(err));
+  }
+}
+
+function onCameraEnded() {
+  if (L.recorder) stopRecording({ reason: 'ended' });
+  stopLiveLoop();
+  setShutterReady(false);
+  showLiveMessage(CAM.ended, ['resume']);
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (!L.open) return;
+  if (document.hidden) {
+    // Stop camera and microphone while the page is hidden (G-D4); keep any clip for review.
+    if (L.recorder) stopRecording({ reason: 'hidden' });
+    L.token++;
+    stopLiveLoop();
+    stopStream(L.stream);
+    L.stream = null;
+    stopMic();
+    setSoundUi(false);
+    setShutterReady(false);
+    showLiveMessage(CAM.paused, ['resume']);
+    el.liveMessageText.removeAttribute('role');         // "paused" is polite, not an alert
+  } else if (L.reviewDeferred) {
+    const clip = L.reviewDeferred;
+    L.reviewDeferred = null;
+    openReview(clip);
   }
 });
 
-function openCamera() {
-  el.camCapture.disabled = true;
-  el.camChoose.hidden = true;
-  el.camSwitch.hidden = true;
-  el.camStatus.hidden = false;
-  el.camStatus.textContent = CAM.waiting;
-  el.camDialog.showModal();
-  el.camClose.focus();
-  startCameraInDialog();
+el.liveFlip.addEventListener('click', () => {
+  if (L.recorder || el.liveFlip.getAttribute('aria-disabled') === 'true') return;
+  L.facing = L.facing === 'user' ? 'environment' : 'user';
+  startLiveCamera({ switching: true });                 // the last frame stays on the canvas meanwhile
+});
+
+// --- status line ---
+function setStatus(text) { L.statusText = text; updateStatus(); }
+/** A short message in the Live status line (3 s), e.g. limit / Polaroid notes. No-op outside Live. */
+function liveNote(text, ms = 3000) {
+  if (!L.open) return;
+  L.transient = text;
+  L.transientUntil = performance.now() + ms;
+  updateStatus();
+  setTimeout(updateStatus, ms + 50);
+}
+function updateStatus() {
+  const now = performance.now();
+  let text = '';
+  if (L.recStopping) text = COPY.recFinishing;
+  else if (L.transient && now < L.transientUntil) text = L.transient;
+  else if (L.failMsg) text = L.failMsg;
+  else if (L.statusText) text = L.statusText;
+  else if (L.slow) text = COPY.slow;
+  if (el.liveStatus.textContent !== text) el.liveStatus.textContent = text;
 }
 
-async function startCameraInDialog() {
-  const token = ++state.camera.token;
-  el.camCapture.disabled = true;
-  if (!cameraSupported()) {
-    el.camStatus.textContent = CAM.insecure;
-    el.camChoose.hidden = false;
+// --- preview loop: one frame in flight, ~480 px (G-contract §3) ---
+function startLiveLoop() {
+  L.loop = true;
+  requestAnimationFrame(liveTick);
+}
+function stopLiveLoop(message) {
+  L.loop = false;
+  if (message && L.open) {
+    L.stopped = true;
+    if (L.recorder) stopRecording({ reason: 'preview' });
+    showLiveMessage(message, ['resume']);
+  }
+}
+function liveTick() {
+  if (!L.loop || !L.open) return;
+  if (!L.busy && state.engineReady && !document.hidden) sendLiveFrame();
+  requestAnimationFrame(liveTick);
+}
+async function sendLiveFrame() {
+  const frame = grabFrame(el.liveVideo, L.frameCanvas, L.edge);
+  if (!frame) return;
+  L.busy = true;
+  const token = L.token;
+  try {
+    const out = await engine.renderStack(layersFor(L.stamp), frame, { live: true, transfer: true });
+    if (!L.open || token !== L.token) return;
+    drawLive(out);
+    onLiveFrameOk();
+  } catch (err) {
+    if (err.name === 'StaleRenderError' || err.name === 'EngineResetError') return;
+    if (L.open && token === L.token) onLiveFrameError(err);
+  } finally {
+    L.busy = false;
+  }
+}
+function drawLive(img) {
+  const c = el.liveCanvas;
+  // Never resize while recording: the captured stream would change size mid-clip.
+  if ((c.width !== img.width || c.height !== img.height) && !L.recorder) { c.width = img.width; c.height = img.height; }
+  c.getContext('2d').putImageData(img, 0, 0);
+}
+function onLiveFrameOk() {
+  if (L.failMsg) { L.failMsg = ''; updateStatus(); }
+  if (!L.firstFrame) {
+    L.firstFrame = true;
+    setShutterReady(true);
+    setStatus('');
+    if (L.flipping) announce(!L.facingKnown ? COPY.flipUnknown : L.facing === 'user' ? COPY.flipFront : COPY.flipBack);
+    else announce(COPY.cameraOn(orderText()));
+    L.flipping = false;
+  }
+}
+function onLiveFrameError(err) {
+  const now = performance.now();
+  L.failTimes = L.failTimes.filter((t) => now - t < 30000);
+  L.failTimes.push(now);
+  if (err.name === 'EngineCrashError' || err.name === 'EngineLoadError' || L.failTimes.length >= 2) {
+    // Repeated failure (flows.md §2.3): stop the loop, keep the camera, offer Resume.
+    stopLiveLoop(COPY.liveStopped);
     return;
   }
-  try {
-    const stream = await startCamera(el.camVideo, { facingMode: state.camera.facing });
-    if (token !== state.camera.token || !el.camDialog.open) { stopStream(stream); return; }  // cancelled meanwhile
-    state.camera.stream = stream;
-    el.camVideo.classList.toggle('camera-video--mirror', state.camera.facing === 'user');
-    el.camStatus.hidden = true;
-    el.camCapture.disabled = false;
-    el.camCapture.focus();
-    el.camSwitch.hidden = (await countCameras()) < 2;
-  } catch (err) {
-    if (token !== state.camera.token) return;
-    console.warn('camera', err);
-    el.camStatus.hidden = false;
-    el.camStatus.textContent = cameraErrorMessage(err);
-    el.camChoose.hidden = false;
-    el.camChoose.focus();
+  if (err.name === 'EngineTimeoutError') { liveNote(COPY.liveTimeout); announce(COPY.liveTimeout); return; }
+  const text = err.message === ENGINE_MSG.badStack ? COPY.badStack : COPY.liveFail;
+  if (L.failMsg !== text) { L.failMsg = text; updateStatus(); announce(text); }
+}
+
+/** Slow-device note with hysteresis: < 8 fps for 3 s → show (and use ~360 px frames); ≥ 10 fps for 5 s → hide. */
+function checkLiveSpeed() {
+  if (!L.open || !L.loop || !L.firstFrame) return;
+  const fps = engine.stats ? engine.stats.liveFps : 0;
+  if (!fps) return;
+  L.slowCount = fps < 8 ? L.slowCount + 1 : 0;
+  L.fastCount = fps >= 10 ? L.fastCount + 1 : 0;
+  if (!L.slow && L.slowCount >= 3) {
+    L.slow = true;
+    if (!L.recorder) L.edge = LIVE_EDGE_SLOW;
+    if (!L.slowAnnounced) { L.slowAnnounced = true; announce(COPY.slow); }
+    updateStatus();
+  } else if (L.slow && L.fastCount >= 5) {
+    L.slow = false;                                       // keep the smaller frames: they are why it's fast now
+    updateStatus();
   }
 }
+
+// --- Adjust panel (collapsible on phones; always open on wide screens) ---
+function applyAdjustLayout() {
+  const wide = WIDE_MQ.matches;
+  el.liveAdjust.hidden = wide;
+  const open = wide || L.adjustOpen;
+  el.liveAdjustPanel.hidden = !open;
+  el.liveAdjust.setAttribute('aria-expanded', open ? 'true' : 'false');
+}
+el.liveAdjust.addEventListener('click', () => {
+  L.adjustOpen = !L.adjustOpen;                             // remembered for the session
+  applyAdjustLayout();
+});
+WIDE_MQ.addEventListener('change', () => { if (L.open) applyAdjustLayout(); });
+
+// --- shutter ---
+function setShutterReady(on) {
+  const busy = L.micPending && L.captureMode === 'video';
+  el.shutter.setAttribute('aria-disabled', on && !busy ? 'false' : 'true');
+}
+el.shutter.addEventListener('click', () => {
+  if (el.shutter.getAttribute('aria-disabled') === 'true') return;
+  if (L.captureMode === 'video') {
+    if (L.recorder) stopRecording({ reason: 'user' });
+    else startRecording();
+  } else {
+    takePhoto();
+  }
+});
+
+async function takePhoto() {
+  let frame;
+  try { frame = captureFrame(el.liveVideo); } catch (_) { return; }   // full resolution, unmirrored
+  announce(COPY.photoTaken);
+  el.liveCanvas.animate && el.liveCanvas.animate([{ opacity: 0.4 }, { opacity: 1 }], { duration: 120 });
+  closeLive({ restoreFocus: false, silent: true });          // stops all tracks
+  const loaded = await openPhoto(frame, { focus: 'save' });
+  if (loaded) { await loaded.rendered; announce(COPY.photoReady); el.save.focus({ preventScroll: true }); }
+}
+
+// --- Photo / Video switch ---
+function setCaptureMode(mode) {
+  L.captureMode = mode;
+  const video = mode === 'video';
+  el.shutter.classList.toggle('shutter--video', video);
+  el.shutter.classList.remove('is-recording');
+  el.shutter.setAttribute('aria-label', video ? 'Start recording' : 'Take photo');
+  el.liveSound.hidden = !video;
+  if (!video && (L.mic || L.micPending)) { stopMic(); setSoundUi(false); }
+  setShutterReady(L.firstFrame);
+}
+el.captureMode.addEventListener('change', (e) => {
+  if (e.target.name !== 'capture-mode') return;
+  if (L.recorder) { (L.captureMode === 'video' ? el.captureVideo : el.capturePhoto).checked = true; return; }
+  setCaptureMode(e.target.value);
+});
+
+// --- Sound (microphone) ---
+function setSoundUi(on) { el.liveSound.setAttribute('aria-pressed', on ? 'true' : 'false'); }
+function stopMic() {
+  L.micToken++;
+  L.micPending = false;
+  if (L.mic) { stopStream(L.mic); L.mic = null; }
+}
+el.liveSound.addEventListener('click', async () => {
+  if (L.recorder || el.liveSound.getAttribute('aria-disabled') === 'true') return;
+  const on = el.liveSound.getAttribute('aria-pressed') !== 'true';
+  if (!on) {
+    stopMic();
+    setSoundUi(false);
+    setStatus('');
+    setShutterReady(L.firstFrame);
+    announce(COPY.soundOff);
+    return;
+  }
+  setSoundUi(true);
+  const token = ++L.micToken;
+  L.micPending = true;
+  setShutterReady(L.firstFrame);
+  setStatus(COPY.soundWaiting);
+  try {
+    const mic = await requestMic();
+    if (token !== L.micToken || !L.open) { stopStream(mic); return; }
+    L.mic = mic;
+    L.micPending = false;
+    setStatus('');
+    setShutterReady(L.firstFrame);
+    announce(COPY.soundOn);
+  } catch (err) {
+    if (token !== L.micToken) return;
+    L.micPending = false;
+    setSoundUi(false);
+    setStatus('');
+    setShutterReady(L.firstFrame);
+    const text = COPY.sound[micErrorKey(err)];
+    liveNote(text, 6000);
+    announce(text);
+  }
+});
+
+// --- recording (src/recorder.js) ---
+function setLocked(on) {
+  el.lockedDesc.textContent = on ? COPY.locked : '';
+  for (const n of [el.capturePhoto, el.captureVideo, el.liveFlip, el.liveSound]) {
+    if (on) { n.setAttribute('aria-disabled', 'true'); n.setAttribute('aria-describedby', 'locked-desc'); }
+    else { n.removeAttribute('aria-disabled'); n.removeAttribute('aria-describedby'); }
+  }
+}
+
+function startRecording() {
+  if (!L.firstFrame || L.micPending || L.recorder || el.reviewDialog.open) return;
+  const audioTrack = L.mic ? L.mic.getAudioTracks()[0] : null;
+  try {
+    L.recThumb = thumbCanvas(el.liveCanvas);              // first frame → JPEG thumb + poster
+    L.recorder = new CanvasRecorder(el.liveCanvas, {
+      audioTrack, fps: 30, onerror: () => stopRecording({ reason: 'error' }),
+    });
+    L.recorder.start();
+  } catch (err) {
+    console.error(err);
+    L.recorder = null;
+    toast(COPY.recFail, { error: true });
+    return;
+  }
+  L.recWarned = false;
+  el.shutter.classList.add('is-recording');
+  el.shutter.setAttribute('aria-label', 'Stop recording');
+  el.recTime.textContent = '00:00';
+  el.recEnds.hidden = true;
+  el.recTimer.hidden = false;
+  setLocked(true);
+  announce(COPY.recStarted);
+  clearInterval(L.recInterval);
+  L.recInterval = setInterval(tickRecording, 250);
+}
+
+function tickRecording() {
+  const rec = L.recorder;
+  if (!rec) return;
+  const ms = rec.elapsedMs;
+  el.recTime.textContent = fmtTimer(ms);
+  if (ms >= WARN_AT_MS && !L.recWarned) {
+    L.recWarned = true;
+    el.recEnds.hidden = false;
+    el.recTimer.classList.add('rec-timer--ending');
+    announce(COPY.recTenLeft);
+  }
+  if (ms >= MAX_DURATION_MS) stopRecording({ reason: 'limit' });
+}
+
+async function stopRecording({ reason = 'user' } = {}) {
+  const rec = L.recorder;
+  if (!rec || L.recStopping) return;
+  L.recStopping = true;
+  clearInterval(L.recInterval);
+  el.shutter.setAttribute('aria-disabled', 'true');
+  updateStatus();
+  const clip = await rec.stop();
+  const layers = layersFor(L.stamp);                      // as they were when it stopped
+  let thumb = null;
+  try { thumb = await toBlob(L.recThumb, 'image/jpeg', 0.8); } catch (_) { /* thumb is optional for review */ }
+  L.recorder = null;
+  L.recStopping = false;
+  el.shutter.classList.remove('is-recording');
+  el.shutter.setAttribute('aria-label', 'Start recording');
+  el.recTimer.hidden = true;
+  el.recTimer.classList.remove('rec-timer--ending');
+  setLocked(false);
+  setShutterReady(L.firstFrame && L.loop);
+  updateStatus();
+
+  let opened = false;
+  if (!clip.blob.size) {
+    toast(COPY.recFail, { error: true });
+  } else if (clip.durationMs < MIN_DURATION_MS) {
+    toast(COPY.recTooShort);
+  } else {
+    announce(COPY.recStopped(spokenDuration(clip.durationMs)));
+    if (reason === 'limit') toast(COPY.recLimit);
+    const note = clip.error || reason === 'error' ? COPY.recPartial : reason === 'preview' ? COPY.recPreviewStopped : '';
+    const full = {
+      ...clip, thumb, layers, note,
+      width: el.liveCanvas.width, height: el.liveCanvas.height,
+    };
+    if (document.hidden) L.reviewDeferred = full;          // opens when the page is shown again
+    else openReview(full);
+    opened = true;
+  }
+  if (!opened && L.pendingExit) { const p = L.pendingExit; L.pendingExit = false; closeLive(p); }
+}
+
+// ---------- Video review (S2b) ----------
+function openReview(clip) {
+  const title = defaultTitleFor(clip.layers, 'video', Date.now());
+  const R = state.review = {
+    clip, title, ext: db.videoExtension(clip.mimeType), downloaded: false, saved: false, reason: '',
+    url: URL.createObjectURL(clip.blob), posterUrl: clip.thumb ? URL.createObjectURL(clip.thumb) : '',
+  };
+  el.reviewVideo.src = R.url;
+  if (R.posterUrl) el.reviewVideo.poster = R.posterUrl; else el.reviewVideo.removeAttribute('poster');
+  const mbText = Math.max(0.1, clip.blob.size / (1024 * 1024)).toLocaleString(undefined, { maximumFractionDigits: 1 });
+  el.reviewInfo.textContent = `${fmtDuration(clip.durationMs)} · About ${mbText} MB · ${clip.layers.map((l) => labelOf(l.style)).join(' + ')} · ${clip.hasAudio ? 'Sound' : 'No sound'}`;
+  el.reviewNote.textContent = clip.note || '';
+  el.reviewNote.hidden = !clip.note;
+  el.reviewAlert.hidden = true;
+  el.reviewAlert.textContent = '';
+  el.reviewSave.removeAttribute('aria-disabled');
+  el.reviewSave.disabled = false;
+  el.reviewSave.textContent = 'Save to Gallery';
+  el.reviewSave.className = 'btn btn--primary';
+  el.reviewDownload.className = 'btn';
+  el.reviewDiscard.textContent = 'Discard';
+  el.reviewDialog.showModal();
+  el.reviewTitle.focus();
+}
+
+function reviewAlert(text) {
+  el.reviewAlert.textContent = text;
+  el.reviewAlert.hidden = false;
+}
+function reviewNoSpace() {
+  el.reviewSave.setAttribute('aria-disabled', 'true');
+  el.reviewSave.className = 'btn';
+  el.reviewDownload.className = 'btn btn--primary';
+  reviewAlert(COPY.reviewNoSpace);
+  el.reviewDownload.focus();
+}
+
+el.reviewSave.addEventListener('click', async () => {
+  const R = state.review;
+  if (!R || R.saving || el.reviewSave.getAttribute('aria-disabled') === 'true') return;
+  R.saving = true;
+  el.reviewSave.disabled = true;
+  el.reviewSave.textContent = 'Saving…';
+  const { clip } = R;
+  try {
+    const thumb = clip.thumb || await toBlob(thumbCanvas(el.liveCanvas), 'image/jpeg', 0.8);
+    const fit = await db.canFit(clip.blob.size + thumb.size);       // estimate first (contract §8 Quota)
+    if (!fit.fits) { reviewNoSpace(); return; }
+    const top = clip.layers[clip.layers.length - 1];
+    await db.saveSketch({
+      mediaType: 'video', video: clip.blob, thumb, durationMs: clip.durationMs, mimeType: clip.mimeType,
+      layers: clip.layers, style: top.style, params: top.params,
+      width: clip.width, height: clip.height, title: R.title, opencvVersion: engine.version || '4.13.0',
+    });
+    R.saved = true;
+    R.reason = 'saved';
+    state.gallery.loaded = false;
+    refreshCount();
+    maybeRequestPersistence();
+    el.reviewDialog.close();
+    toast(COPY.saved, { action: 'View', onAction: () => { closeLive({ restoreFocus: false }); showView('gallery'); } });
+    announce(COPY.saved);
+  } catch (err) {
+    console.error(err);
+    if (err.name === 'QuotaExceededError') reviewNoSpace();
+    else reviewAlert(COPY.reviewSaveFail);
+  } finally {
+    R.saving = false;
+    el.reviewSave.disabled = false;
+    if (!R.saved) el.reviewSave.textContent = 'Save to Gallery';
+  }
+});
+
+el.reviewDownload.addEventListener('click', () => {
+  const R = state.review;
+  if (!R) return;
+  downloadUrl(R.url, `${safeName(R.title)}.${R.ext}`);
+  R.downloaded = true;
+  el.reviewDiscard.textContent = 'Close';
+  toast(COPY.videoDownloaded);
+});
+
+el.reviewDiscard.addEventListener('click', () => {
+  if (state.review) state.review.reason = state.review.downloaded ? 'closed' : 'discard';
+  el.reviewDialog.close();
+});
+
+el.reviewDialog.addEventListener('close', () => {
+  const R = state.review;
+  el.reviewVideo.pause();
+  el.reviewVideo.removeAttribute('src');
+  el.reviewVideo.load();
+  if (R) {
+    const reason = R.reason || (R.downloaded ? 'closed' : 'discard');     // Esc = Discard (with Undo)
+    const release = () => { URL.revokeObjectURL(R.url); if (R.posterUrl) URL.revokeObjectURL(R.posterUrl); };
+    if (reason === 'discard') {
+      toast(COPY.videoDiscarded, {
+        action: 'Undo', duration: 6000,
+        onAction: () => { release(); if (L.open && !el.reviewDialog.open) openReview(R.clip); },
+        onClose: (why) => { if (why !== 'action') release(); },
+      });
+    } else {
+      release();
+    }
+    state.review = null;
+  }
+  if (L.pendingExit) { const p = L.pendingExit; L.pendingExit = false; closeLive(p); return; }
+  if (L.open) el.shutter.focus();
+});
 
 // ---------- gallery ----------
 function revokeGalleryUrls() {
@@ -511,7 +1703,7 @@ async function refreshCount() {
     const n = await db.countSketches();
     el.galleryCount.textContent = String(n);
     el.galleryCount.hidden = n === 0;
-    el.navGallery.setAttribute('aria-label', `Gallery, ${n} sketch${n === 1 ? '' : 'es'}`);
+    el.navGallery.setAttribute('aria-label', `Gallery, ${n} item${n === 1 ? '' : 's'}`);
   } catch (_) { el.galleryCount.hidden = true; }
 }
 
@@ -519,13 +1711,32 @@ function fmtDate(ms) {
   return new Date(ms).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
 }
 
+/** Everything the gallery says about an item (pre-Wave-G items are one filter at 100 %). */
+function describe(item) {
+  const layers = db.layersOf(item);
+  const mediaType = db.mediaTypeOf(item);
+  const known = layers.length > 0 && layers.every((l) => getStyle(l.style));
+  return { layers, mediaType, known, name: nameFor(layers, mediaType), noun: known ? nounFor(layers, mediaType) : 'item' };
+}
+
+/** "VHS + Glow photo, saved 5 Dec 2026: Beach day" (videos add the spoken duration); default titles aren't repeated. */
+function cardName(item) {
+  const d = describe(item);
+  const date = fmtDate(item.createdAt);
+  const t = (item.title || '').trim();
+  const repeat = !t || t === d.name || t === `${d.name}, ${date}` || t === 'Untitled';
+  const head = d.mediaType === 'video' ? `${d.name}, ${spokenDuration(item.durationMs || 0)}, saved ${date}` : `${d.name}, saved ${date}`;
+  return repeat ? head : `${head}: ${t}`;
+}
+
 function cardFor(item) {
+  const d = describe(item);
   const li = document.createElement('li');
   li.dataset.id = item.id;
   const b = document.createElement('button');
   b.type = 'button';
-  b.className = 'card';
-  b.setAttribute('aria-label', `${STYLE_NAMES[item.style] || 'Sketch'} sketch, saved ${fmtDate(item.createdAt)}: ${item.title}`);
+  b.className = 'card' + (d.mediaType === 'video' ? ' card--video' : '');
+  b.setAttribute('aria-label', cardName(item));
   const img = document.createElement('img');
   img.className = 'card__img';
   img.alt = '';
@@ -536,6 +1747,17 @@ function cardFor(item) {
     state.gallery.urls.add(u);
     img.src = u;
   }
+  b.append(img);
+  if (d.mediaType === 'video') {
+    const play = document.createElement('span');
+    play.className = 'card__play';
+    play.setAttribute('aria-hidden', 'true');
+    const dur = document.createElement('span');
+    dur.className = 'card__duration';
+    dur.setAttribute('aria-hidden', 'true');
+    dur.textContent = fmtDuration(item.durationMs || 0);
+    b.append(play, dur);
+  }
   const body = document.createElement('div');
   body.className = 'card__body';
   const title = document.createElement('span');
@@ -543,9 +1765,9 @@ function cardFor(item) {
   title.textContent = item.title;
   const meta = document.createElement('span');
   meta.className = 'card__meta';
-  meta.textContent = `${STYLE_NAMES[item.style] || ''} · ${fmtDate(item.createdAt)}`;
+  meta.textContent = `${d.name} · ${fmtDate(item.createdAt)}`;
   body.append(title, meta);
-  b.append(img, body);
+  b.append(body);
   b.addEventListener('click', () => openDetail(item, b));
   li.append(b);
   return li;
@@ -586,64 +1808,101 @@ async function loadGallery({ reset = false } = {}) {
   } catch (err) {
     console.error(err);
     el.grid.replaceChildren();
-    el.galleryStatus.textContent = err.name === 'UnavailableError' ? db.MESSAGES.unavailable : COPY.galleryFail;
+    el.galleryStatus.textContent = err.name === 'UnavailableError' ? COPY.unavailable : COPY.galleryFail;
     showBanner(COPY.galleryFail, 'Open Repair', openRepair);
   }
 }
 el.showMore.addEventListener('click', () => loadGallery());
 el.exportAll.addEventListener('click', () => exportGallery(el.galleryStatus));
 
-// ---------- sketch detail ----------
+// ---------- detail (S5) ----------
 let detailTrigger = null;
 function closeDetailUrls() {
   const d = state.detail;
   if (!d) return;
   if (d.sketchUrl) URL.revokeObjectURL(d.sketchUrl);
   if (d.originalUrl) URL.revokeObjectURL(d.originalUrl);
+  if (d.videoUrl) URL.revokeObjectURL(d.videoUrl);
+}
+
+/** Subtitle (flows.md §2.8, §4.4, §4.5). */
+function detailSubtitle(item, d) {
+  const date = fmtDate(item.createdAt);
+  const strengths = () => d.layers.map((l) => `${labelOf(l.style)} ${l.strength == null ? 100 : l.strength} %`).join(' + ');
+  if (d.mediaType === 'video') return `${d.known ? strengths() : d.name} · ${fmtDuration(item.durationMs || 0)} · ${date}`;
+  if (d.layers.length > 1) return `${d.known ? strengths() : d.name} · ${date}`;
+  const st = getStyle(item.style);
+  const [l1, l2] = st ? st.sliders : ['Detail', 'Contrast'];
+  const parts = [d.name, `${l1} ${item.params?.detail ?? 50}`, `${l2} ${item.params?.contrast ?? 50}`];
+  const mode = st && st.modes && st.modes.find((m) => m.value === item.params?.mode);
+  if (mode) parts.push(mode.label);
+  parts.push(date);
+  return parts.join(' · ');
 }
 
 async function openDetail(item, trigger) {
   detailTrigger = trigger || null;
   closeDetailUrls();
-  state.detail = { meta: item, sketchUrl: null, originalUrl: null };
+  const d = describe(item);
+  const isVideo = d.mediaType === 'video';
+  state.detail = { meta: item, sketchUrl: null, originalUrl: null, videoUrl: null };
   el.detailTitle.textContent = item.title;
-  el.detailMeta.textContent = `${STYLE_NAMES[item.style] || ''} · Detail ${item.params?.detail ?? 50} · Contrast ${item.params?.contrast ?? 50} · ${item.width} × ${item.height} · saved ${fmtDate(item.createdAt)}`;
+  el.detailMeta.textContent = detailSubtitle(item, d);
+  el.detailEdit.hidden = !d.known || isVideo;            // unknown style or video: no Edit Again
+  el.detailCompare.hidden = isVideo;                     // videos have no original
+  el.detailImg.hidden = isVideo;
+  el.detailVideo.hidden = !isVideo;
   el.detailImg.removeAttribute('src');
-  el.detailImg.alt = `${STYLE_NAMES[item.style] || ''} sketch: ${item.title}`;
+  el.detailVideo.removeAttribute('src');
+  el.detailImg.alt = `${d.name}: ${item.title}`;
+  el.detailVideo.setAttribute('aria-label', `${d.name}: ${item.title}`);
   el.renameForm.hidden = true;
-  el.detailStatus.textContent = 'Opening sketch…';
+  el.detailStatus.textContent = 'Opening…';
   el.detailDialog.showModal();
   el.detailDownload.focus();
   try {
-    const blob = await db.getImage(item.id, 'sketch');
-    if (!blob) { el.detailStatus.textContent = COPY.sketchMissing; return; }
-    if (state.detail.meta !== item) return;
-    state.detail.sketchUrl = URL.createObjectURL(blob);
-    el.detailImg.src = state.detail.sketchUrl;
+    const blob = await db.getImage(item.id, isVideo ? 'video' : 'sketch');
+    if (!blob) { el.detailStatus.textContent = COPY.itemMissing; return; }
+    if (!state.detail || state.detail.meta !== item) return;
+    if (isVideo) {
+      state.detail.videoUrl = URL.createObjectURL(blob);
+      el.detailVideo.src = state.detail.videoUrl;
+    } else {
+      state.detail.sketchUrl = URL.createObjectURL(blob);
+      el.detailImg.src = state.detail.sketchUrl;
+    }
     el.detailStatus.textContent = '';
   } catch (err) {
     console.error(err);
-    el.detailStatus.textContent = "Couldn't open this sketch.";
+    el.detailStatus.textContent = "Couldn't open this item.";
   }
 }
 el.detailClose.addEventListener('click', () => el.detailDialog.close());
+// Set by Delete: scheduleDelete() picks the focus target (flows.md §2.8). The dialog's `close` event
+// fires asynchronously after that, so it must not refocus (BUG F-01).
+let skipDetailRefocus = false;
 el.detailDialog.addEventListener('close', () => {
+  el.detailVideo.pause();
   closeDetailUrls();
   state.detail = null;
   el.detailImg.removeAttribute('src');
+  el.detailVideo.removeAttribute('src');
+  el.detailVideo.load();
+  if (skipDetailRefocus) { skipDetailRefocus = false; return; }
   if (detailTrigger && detailTrigger.isConnected) detailTrigger.focus();
   else el.navGallery.focus();
 });
 
 el.detailDownload.addEventListener('click', () => {
   const d = state.detail;
-  if (!d || !d.sketchUrl) return;
-  downloadUrl(d.sketchUrl, `${safeName(d.meta.title)}.png`);
+  if (!d) return;
+  if (d.videoUrl) downloadUrl(d.videoUrl, `${safeName(d.meta.title)}.${db.videoExtension(d.meta.mimeType)}`);
+  else if (d.sketchUrl) downloadUrl(d.sketchUrl, `${safeName(d.meta.title)}.png`);
 });
 
 bindHold(el.detailCompare, async () => {
   const d = state.detail;
-  if (!d) return;
+  if (!d || d.videoUrl) return;
   try {
     if (!d.originalUrl) {
       const blob = await db.getImage(d.meta.id, 'original');
@@ -684,20 +1943,24 @@ el.renameForm.addEventListener('submit', async (e) => {
     if (state.view === 'gallery') loadGallery({ reset: true });
     el.detailRename.focus();
   } catch (err) {
-    el.detailStatus.textContent = err.message || "Couldn't rename this sketch.";
+    // Wren's copy only, never a raw message (BUG F-03).
+    el.detailStatus.textContent = err.name === 'NotFoundError' ? COPY.itemMissing : "Couldn't rename this item.";
   }
 });
 
 el.detailEdit.addEventListener('click', async () => {
   const d = state.detail;
   if (!d) return;
-  if (!state.engineReady) { el.detailStatus.textContent = 'The sketch engine is not ready yet.'; return; }
+  if (!state.engineReady) { el.detailStatus.textContent = 'The image engine is not ready yet.'; return; }
+  const info = describe(d.meta);
+  if (!info.known || info.mediaType === 'video') return;
   try {
     const blob = await db.getImage(d.meta.id, 'original');
-    if (!blob) { el.detailStatus.textContent = COPY.sketchMissing; return; }
-    const { style, params } = d.meta;
+    if (!blob) { el.detailStatus.textContent = COPY.itemMissing; return; }
+    const stampLayer = info.layers.find((l) => l.style === 'digicam' && l.params && l.params.stampText);
     el.detailDialog.close();
-    await openPhoto(blob, { style, params });
+    // Restores every filter; focus goes to the top filter's pill (flows.md §2.8).
+    await openPhoto(blob, { layers: info.layers, stamp: stampLayer ? stampLayer.params.stampText : '', focus: 'topPill' });
   } catch (err) {
     console.error(err);
     el.detailStatus.textContent = "Couldn't open the original photo.";
@@ -707,14 +1970,20 @@ el.detailEdit.addEventListener('click', async () => {
 el.detailDelete.addEventListener('click', () => {
   const d = state.detail;
   if (!d) return;
-  const id = d.meta.id;
+  const { id } = d.meta;
+  const noun = describe(d.meta).noun;
   detailTrigger = null;
+  skipDetailRefocus = true;
   el.detailDialog.close();
-  scheduleDelete(id);
+  scheduleDelete(id, noun);
 });
 
-function scheduleDelete(id) {
+function scheduleDelete(id, noun = 'item') {
   const li = el.grid.querySelector(`li[data-id="${CSS.escape(id)}"]`);
+  // Focus target (flows.md §2.8): next card, else previous card, else Go to Studio.
+  const visibleCards = [...el.grid.children].filter((c) => !c.hidden);
+  const idx = li ? visibleCards.indexOf(li) : -1;
+  const focusTarget = (idx >= 0 && (visibleCards[idx + 1] || visibleCards[idx - 1])) || null;
   if (li) li.hidden = true;
   const commit = async () => {
     state.pendingDeletes.delete(id);
@@ -726,14 +1995,14 @@ function scheduleDelete(id) {
       refreshCount();
     } catch (err) {
       if (li) li.hidden = false;
-      toast("Couldn't delete this sketch.", { error: true });
+      toast(`Couldn't delete this ${noun}.`, { error: true });
     }
   };
   const timer = setTimeout(commit, 6000);
   state.pendingDeletes.set(id, { timer, commit });
   const visibleLeft = [...el.grid.children].some((c) => !c.hidden);
   el.empty.hidden = visibleLeft;
-  toast(COPY.deleted, {
+  toast(COPY.deleted(noun), {
     action: 'Undo',
     duration: 6000,
     onAction: () => {
@@ -744,8 +2013,11 @@ function scheduleDelete(id) {
       announce('Delete undone');
     },
   });
-  announce(COPY.deleted);
-  (el.grid.querySelector('li:not([hidden]) button') || el.navGallery).focus();
+  announce(COPY.deleted(noun));
+  const fb = focusTarget && focusTarget.querySelector('button');
+  if (fb) fb.focus();
+  else if (!el.empty.hidden) el.goStudio.focus();
+  else el.navGallery.focus();
 }
 // Commit pending deletes if the page is hidden/closed (best effort).
 addEventListener('pagehide', () => {
@@ -768,27 +2040,33 @@ async function exportGallery(statusEl) {
   buttons.forEach((b) => { b.disabled = true; });
   try {
     const total = await db.countSketches();
-    if (!total) { statusEl.textContent = 'There are no sketches to export yet.'; return; }
+    if (!total) { statusEl.textContent = 'There is nothing in your gallery to export yet.'; return; }
     const entries = [];
     const index = [];
     const used = new Set();
     let n = 0;
-    for await (const { meta, original, sketch } of db.exportAll()) {
+    for await (const { meta, original, sketch, video, videoExt } of db.exportAll()) {
       n++;
       statusEl.textContent = `Exporting ${n} of ${total}…`;
       let base = safeName(meta.title);
       while (used.has(base)) base += '-' + meta.id.slice(0, 4);
       used.add(base);
-      if (sketch) entries.push({ name: `sketches/${base}.png`, data: sketch, date: meta.createdAt });
-      if (original) entries.push({ name: `originals/${base}.jpg`, data: original, date: meta.createdAt });
-      index.push({ ...meta, files: { sketch: sketch ? `sketches/${base}.png` : null, original: original ? `originals/${base}.jpg` : null } });
+      const files = {
+        sketch: sketch ? `sketches/${base}.png` : null,
+        original: original ? `originals/${base}.jpg` : null,
+        video: video ? `videos/${base}.${videoExt || 'webm'}` : null,
+      };
+      if (sketch) entries.push({ name: files.sketch, data: sketch, date: meta.createdAt });
+      if (original) entries.push({ name: files.original, data: original, date: meta.createdAt });
+      if (video) entries.push({ name: files.video, data: video, date: meta.createdAt });
+      index.push({ ...meta, files });
     }
-    entries.push({ name: 'sketches.json', data: JSON.stringify({ exportedAt: new Date().toISOString(), app: 'Sketch Studio', sketches: index }, null, 2) });
+    entries.push({ name: 'sketches.json', data: JSON.stringify({ exportedAt: new Date().toISOString(), app: 'LensLab Studio', sketches: index }, null, 2) });
     const zip = await createZip(entries);
     const url = URL.createObjectURL(zip);
-    downloadUrl(url, `sketch-studio-export-${new Date().toISOString().slice(0, 10)}.zip`);
+    downloadUrl(url, `lenslab-studio-export-${new Date().toISOString().slice(0, 10)}.zip`);
     setTimeout(() => URL.revokeObjectURL(url), 60000);
-    statusEl.textContent = `Exported ${n} sketch${n === 1 ? '' : 'es'}.`;
+    statusEl.textContent = `Exported ${n} item${n === 1 ? '' : 's'}.`;
     db.logHistory('export', { count: n });
   } catch (err) {
     console.error(err);
@@ -882,19 +2160,19 @@ el.repairPersistBtn.addEventListener('click', async () => {
 
 el.repairDeleteOldest.addEventListener('click', async () => {
   const ok = await confirmDialog({
-    title: 'Delete the 10 oldest sketches?',
-    body: 'This frees space for new sketches. It cannot be undone, so export first if you want to keep them.',
-    ok: 'Delete 10',
+    title: 'Delete the 10 oldest items?',
+    body: 'This frees space in your gallery. It cannot be undone, so export first if you want to keep them.',
+    ok: 'Delete',
   });
   if (!ok) return;
   try {
     const n = await db.deleteOldest(10);
-    toast(n ? `Deleted ${n} sketch${n === 1 ? '' : 'es'}.` : 'There were no sketches to delete.');
+    toast(n ? `Deleted ${n} item${n === 1 ? '' : 's'}.` : 'There was nothing to delete.');
     state.gallery.loaded = false;
     if (state.view === 'gallery') loadGallery({ reset: true });
     refreshCount();
   } catch (err) {
-    toast("Couldn't delete sketches.", { error: true });
+    toast("Couldn't delete those items.", { error: true });
   }
   refreshRepair();
 });
@@ -903,8 +2181,8 @@ el.repairExport.addEventListener('click', () => exportGallery(el.repairExportSta
 
 el.repairReset.addEventListener('click', async () => {
   const ok = await confirmDialog({
-    title: 'Delete all sketches and settings?',
-    body: 'This removes everything Sketch Studio stored in this browser. Export first if you want to keep your sketches.',
+    title: 'Delete your whole gallery and settings?',
+    body: 'This removes everything LensLab Studio stored in this browser. Export first if you want to keep your sketches and photos.',
     ok: 'Delete Everything',
   });
   if (!ok) return;
@@ -915,22 +2193,18 @@ el.repairReset.addEventListener('click', async () => {
     await db.resetAll();
     location.reload();
   } catch (err) {
-    toast("Couldn't reset. Close other Sketch Studio tabs and try again.", { error: true });
+    toast("Couldn't reset. Close other LensLab Studio tabs and try again.", { error: true });
   }
 });
 
-// ---------- keyboard: Escape inside rename handled above; dialogs close on Escape natively ----------
-
 // ---------- startup ----------
 async function init() {
-  syncSlider(el.detail, el.detailOut, 'Detail');
-  syncSlider(el.contrast, el.contrastOut, 'Contrast');
+  renderFilters();
   try {
     state.settings = await db.getSettings();
-    if (state.settings.lastStyle) setStyle(state.settings.lastStyle, { render: false });
-    if (state.settings.lastParams) setParams(state.settings.lastParams, { render: false });
+    restorePrefs(state.settings);
   } catch (err) {
-    if (err.name === 'UnavailableError') el.galleryNote.textContent = db.MESSAGES.unavailable;
+    if (err.name === 'UnavailableError') el.galleryNote.textContent = COPY.unavailable;
   }
   refreshCount();
   if (location.hash === '#gallery') showView('gallery');

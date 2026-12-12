@@ -5,11 +5,16 @@
  * worker, engine, IndexedDB and UI wiring can be tested in a browser. It is NOT OpenCV:
  * visual quality, real Wasm memory and real OpenCV errors are not covered by stub runs.
  * Like the official build, it waits for Module.onRuntimeInitialized (called asynchronously).
+ *
+ * Wave F: resize (exact dsize; nearest / area), copyMakeBorder (constant), Mat.zeros, putText
+ * (one box per character), channel-aware 2-D box blur (Size(k,1) works), INTER_*, BORDER_CONSTANT,
+ * FONT_HERSHEY_SIMPLEX, LINE_AA. Constant values follow OpenCV's C++ enums.
  */
 (function (root) {
   'use strict';
   var C = { CV_8U: 0, CV_8UC1: 0, CV_8UC4: 24, COLOR_RGBA2GRAY: 11, COLOR_GRAY2RGBA: 9, BORDER_DEFAULT: 4,
-    ADAPTIVE_THRESH_MEAN_C: 0, THRESH_BINARY: 0 };
+    BORDER_CONSTANT: 0, ADAPTIVE_THRESH_MEAN_C: 0, THRESH_BINARY: 0,
+    INTER_NEAREST: 0, INTER_LINEAR: 1, INTER_AREA: 3, FONT_HERSHEY_SIMPLEX: 0, LINE_AA: 16 };
   var live = 0;
   function ch(t) { return t === C.CV_8UC4 ? 4 : 1; }
   function Mat(rows, cols, type) { this.rows = rows || 0; this.cols = cols || 0; this._t = type || 0; this.data = new Uint8Array(this.rows * this.cols * ch(this._t)); live++; }
@@ -19,14 +24,25 @@
   Mat.prototype._shape = function (r, c, t) { this.rows = r; this.cols = c; this._t = t; this.data = new Uint8Array(r * c * ch(t)); };
   Mat.prototype.convertTo = function (dst, rt, a, b) { var s = this.data; dst._shape(this.rows, this.cols, this._t); for (var i = 0; i < s.length; i++) dst.data[i] = clamp(s[i] * (a == null ? 1 : a) + (b || 0)); };
   Mat.ones = function (r, c, t) { var m = new Mat(r, c, t); m.data.fill(1); return m; };
+  Mat.zeros = function (r, c, t) { return new Mat(r, c, t); };
   function Size(w, h) { this.width = w; this.height = h; live++; }
   Size.prototype.delete = function () { live--; };
   function clamp(v) { return v < 0 ? 0 : v > 255 ? 255 : Math.round(v); }
   function same(src, dst, t) { dst._shape(src.rows, src.cols, t == null ? src._t : t); }
-  function boxBlur(src, dst, k) {
-    same(src, dst); var r = (k - 1) >> 1, w = src.cols, h = src.rows, s = src.data, d = dst.data;
-    for (var y = 0; y < h; y++) { var acc = 0, n = 0;
-      for (var x = -r; x < w; x++) { var xi = x + r; if (xi < w) { acc += s[y * w + xi]; n++; } var xo = x - r - 1; if (xo >= 0) { acc -= s[y * w + xo]; n--; } if (x >= 0) d[y * w + x] = acc / n; } }
+  // Separable, channel-aware box blur with clamped edges (kw, kh odd).
+  function boxBlur(src, dst, kw, kh) {
+    var w = src.cols, h = src.rows, cn = ch(src._t), s = src.data, rx = (kw - 1) >> 1, ry = ((kh == null ? kw : kh) - 1) >> 1;
+    var tmp = new Float32Array(s.length), x, y, c, d, acc;
+    for (y = 0; y < h; y++) for (x = 0; x < w; x++) for (c = 0; c < cn; c++) {
+      acc = 0; for (d = -rx; d <= rx; d++) acc += s[(y * w + Math.min(w - 1, Math.max(0, x + d))) * cn + c];
+      tmp[(y * w + x) * cn + c] = acc / (2 * rx + 1);
+    }
+    var out = new Uint8Array(s.length);
+    for (y = 0; y < h; y++) for (x = 0; x < w; x++) for (c = 0; c < cn; c++) {
+      acc = 0; for (d = -ry; d <= ry; d++) acc += tmp[(Math.min(h - 1, Math.max(0, y + d)) * w + x) * cn + c];
+      out[(y * w + x) * cn + c] = clamp(acc / (2 * ry + 1));
+    }
+    same(src, dst); dst.data.set(out);
   }
   var cv = {
     Mat: Mat, Size: Size,
@@ -34,20 +50,57 @@
     matFromArray: function (r, c, t, a) { var m = new Mat(r, c, t); m.data.set(a); return m; },
     cvtColor: function (src, dst, code) {
       var s = src.data, n = src.rows * src.cols, i;
-      if (code === C.COLOR_RGBA2GRAY) { same(src, dst, C.CV_8UC1); for (i = 0; i < n; i++) dst.data[i] = clamp(0.299 * s[i * 4] + 0.587 * s[i * 4 + 1] + 0.114 * s[i * 4 + 2]); }
-      else { same(src, dst, C.CV_8UC4); for (i = 0; i < n; i++) { dst.data[i * 4] = dst.data[i * 4 + 1] = dst.data[i * 4 + 2] = s[i]; dst.data[i * 4 + 3] = 255; } }
+      if (code === C.COLOR_RGBA2GRAY) { var g = new Uint8Array(n); for (i = 0; i < n; i++) g[i] = clamp(0.299 * s[i * 4] + 0.587 * s[i * 4 + 1] + 0.114 * s[i * 4 + 2]); same(src, dst, C.CV_8UC1); dst.data.set(g); }
+      else { var o = new Uint8Array(n * 4); for (i = 0; i < n; i++) { o[i * 4] = o[i * 4 + 1] = o[i * 4 + 2] = s[i]; o[i * 4 + 3] = 255; } same(src, dst, C.CV_8UC4); dst.data.set(o); }
     },
     bitwise_not: function (src, dst) { var s = src.data; same(src, dst); for (var i = 0; i < s.length; i++) dst.data[i] = 255 - s[i]; },
-    GaussianBlur: function (src, dst, k) { if (k.width % 2 === 0) throw new Error('even kernel'); boxBlur(src, dst, k.width); },
-    medianBlur: function (src, dst, k) { boxBlur(src, dst, k); },
+    GaussianBlur: function (src, dst, k) { if (k.width % 2 === 0 || k.height % 2 === 0) throw new Error('even kernel'); boxBlur(src, dst, k.width, k.height); },
+    medianBlur: function (src, dst, k) { boxBlur(src, dst, k, k); },
     divide: function (a, b, dst, scale) { var x = a.data, y = b.data; same(a, dst); for (var i = 0; i < x.length; i++) dst.data[i] = y[i] ? clamp(x[i] * scale / y[i]) : 0; },
     Canny: function (src, dst, t1) {
-      same(src, dst, C.CV_8UC1); var w = src.cols, s = src.data;
-      for (var i = 0; i < s.length; i++) { var g = Math.abs(s[i] - (s[i + 1] || s[i])) + Math.abs(s[i] - (s[i + w] || s[i])); dst.data[i] = g * 8 > t1 ? 255 : 0; }
+      var w = src.cols, s = src.data, o = new Uint8Array(s.length);
+      for (var i = 0; i < s.length; i++) { var g = Math.abs(s[i] - (s[i + 1] || s[i])) + Math.abs(s[i] - (s[i + w] || s[i])); o[i] = g * 8 > t1 ? 255 : 0; }
+      same(src, dst, C.CV_8UC1); dst.data.set(o);
     },
-    adaptiveThreshold: function (src, dst, max, m, t, block, Cc) { var tmp = new Mat(); boxBlur(src, tmp, block); same(src, dst); for (var i = 0; i < src.data.length; i++) dst.data[i] = src.data[i] > tmp.data[i] - Cc ? max : 0; tmp.delete(); },
-    dilate: function (src, dst, kernel) { var s = src.data, w = src.cols, r = kernel.rows - 1; same(src, dst); for (var i = 0; i < s.length; i++) { var v = s[i]; for (var d = 1; d <= r; d++) { v = Math.max(v, s[i - d] || 0, s[i + d * w] || 0); } dst.data[i] = v; } },
-    addWeighted: function (a, al, b, be, g, dst) { var x = a.data, y = b.data; same(a, dst); for (var i = 0; i < x.length; i++) dst.data[i] = clamp(x[i] * al + y[i] * be + g); },
+    adaptiveThreshold: function (src, dst, max, m, t, block, Cc) { var tmp = new Mat(); boxBlur(src, tmp, block, block); same(src, dst); for (var i = 0; i < src.data.length; i++) dst.data[i] = src.data[i] > tmp.data[i] - Cc ? max : 0; tmp.delete(); },
+    dilate: function (src, dst, kernel) { var s = src.data, w = src.cols, r = kernel.rows - 1, o = new Uint8Array(s.length); for (var i = 0; i < s.length; i++) { var v = s[i]; for (var d = 1; d <= r; d++) { v = Math.max(v, s[i - d] || 0, s[i + d * w] || 0); } o[i] = v; } same(src, dst); dst.data.set(o); },
+    addWeighted: function (a, al, b, be, g, dst) { var x = a.data, y = b.data, o = new Uint8Array(x.length); for (var i = 0; i < x.length; i++) o[i] = clamp(x[i] * al + y[i] * be + g); same(a, dst); dst.data.set(o); },
+    resize: function (src, dst, dsize, fx, fy, interp) {
+      var sw = src.cols, sh = src.rows, cn = ch(src._t), s = src.data, W = dsize.width, H = dsize.height;
+      if (!(W > 0 && H > 0)) throw new Error('resize: bad dsize');
+      var o = new Uint8Array(W * H * cn), area = interp === C.INTER_AREA && (W < sw || H < sh);
+      for (var y = 0; y < H; y++) for (var x = 0; x < W; x++) for (var c = 0; c < cn; c++) {
+        var v;
+        if (area) {
+          var x0 = Math.floor(x * sw / W), x1 = Math.max(x0 + 1, Math.floor((x + 1) * sw / W));
+          var y0 = Math.floor(y * sh / H), y1 = Math.max(y0 + 1, Math.floor((y + 1) * sh / H)), acc = 0, n = 0;
+          for (var yy = y0; yy < y1; yy++) for (var xx = x0; xx < x1; xx++) { acc += s[(yy * sw + xx) * cn + c]; n++; }
+          v = acc / n;
+        } else v = s[(Math.min(sh - 1, Math.floor(y * sh / H)) * sw + Math.min(sw - 1, Math.floor(x * sw / W))) * cn + c];
+        o[(y * W + x) * cn + c] = clamp(v);
+      }
+      dst._shape(H, W, src._t); dst.data.set(o);
+    },
+    copyMakeBorder: function (src, dst, top, bottom, left, right, type, value) {
+      var cn = ch(src._t), w = src.cols, h = src.rows, W = w + left + right, H = h + top + bottom, o = new Uint8Array(W * H * cn), i, c;
+      for (i = 0; i < W * H; i++) for (c = 0; c < cn; c++) o[i * cn + c] = (value && value[c]) || 0;
+      for (var y = 0; y < h; y++) o.set(src.data.subarray(y * w * cn, (y + 1) * w * cn), ((y + top) * W + left) * cn);
+      dst._shape(H, W, src._t); dst.data.set(o);
+    },
+    putText: function (img, text, org, font, scale, color, thick) {
+      var cn = ch(img._t), w = img.cols, h = img.rows, cw = Math.max(1, Math.round(20 * scale)), chh = Math.max(1, Math.round(22 * scale)), t = thick || 1, x = org.x;
+      for (var k = 0; k < text.length; k++) {
+        if (text[k] !== ' ') {
+          for (var y = Math.max(0, org.y - chh); y < Math.min(h, org.y + 1); y++) {
+            for (var xx = Math.max(0, x); xx < Math.min(w, x + cw - 3 + t); xx++) {
+              var edge = (y - (org.y - chh) < t) || (org.y - y < t) || (xx - x < t) || (x + cw - 3 + t - xx <= t);
+              if (edge) for (var c = 0; c < cn; c++) img.data[(y * w + xx) * cn + c] = color[c];
+            }
+          }
+        }
+        x += cw;
+      }
+    },
     HEAP8: new Int8Array(1024),
     __liveObjects: function () { return live; },
   };

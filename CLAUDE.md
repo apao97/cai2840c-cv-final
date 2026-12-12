@@ -2,6 +2,8 @@
 
 CAI2840C computer vision final project. A user uploads a photo or takes one with the webcam, OpenCV.js turns it into a **pencil sketch, ink outline or charcoal drawing** with **Detail** and **Contrast** sliders, and every finished sketch is saved to a gallery (the scan library) that survives a page refresh.
 
+**App display name: LensLab Studio** (decision F-D2). The IndexedDB database stays `sketch-studio` and the repo name is unchanged. Wave F added 12 Y2K/Retro filters with per-style slider labels ([F-contract](docs/handoffs/F-contract.md)). Wave G added Live camera mode with stacks of up to 3 filters, each with its own strength, plus Live video recording ([G-contract](docs/handoffs/G-contract.md)).
+
 ## Fixed decisions (do not revisit)
 - **Everything runs in the browser.** Deployed to **Netlify as a static site**: no servers, no Netlify Functions, no API keys, no data leaves the device.
 - **OpenCV.js 4.13.0** (pinned by number) does the computer vision. It is WebAssembly and runs in **one classic Web Worker**, so the page never freezes.
@@ -17,7 +19,7 @@ Ten project subagents live in `.claude/agents/`; 23 project skills live in `.cla
 |---|---|---|
 | `orchestrator` | — | Runs the team: plans waves, launches experts in parallel, routes hand-offs, signs off phases |
 | `meta-agent` | — | Builds and maintains the agents and skills themselves |
-| `opencv-js-expert` | — | Pencil/ink/charcoal pipelines in OpenCV.js, slider mapping, Mat hygiene |
+| `opencv-js-expert` | — | 15 styles + filter stacks in OpenCV.js, slider mapping, Mat hygiene |
 | `webassembly-expert` | — | Loading OpenCV.js, the worker and engine, Wasm memory, watchdog |
 | `indexeddb-expert` | — | Gallery database: schema, migrations, transactions, quota, export |
 | `ui-designer-apple-liquid-glass` | **Sable** | Apple-style Liquid Glass visual design, tokens, `styles.css` |
@@ -50,7 +52,7 @@ Ten project subagents live in `.claude/agents/`; 23 project skills live in `.cla
 ### File ownership
 | Path | Owner |
 |---|---|
-| `index.html`, `src/app.js`, `src/camera.js`, `src/image-input.js` | web-platform-engineer |
+| `index.html`, `favicon.svg`, `src/app.js`, `src/camera.js`, `src/image-input.js`, `src/style-catalog.js`, `src/zip.js`, `src/recorder.js` | web-platform-engineer |
 | `src/engine.js`, `src/sketch.worker.js` | webassembly-expert |
 | `src/styles.js` (style functions run in the worker) | opencv-js-expert |
 | `src/db.js` | indexeddb-expert |
@@ -63,11 +65,11 @@ Ten project subagents live in `.claude/agents/`; 23 project skills live in `.cla
 
 ### Interfaces
 - **OpenCV path:** `/vendor/opencv-4.13.0/opencv.js`, fetched at Netlify build time (not committed).
-- **Worker messages:** page → `{type:'render', id, style, params:{detail, contrast, mode?}, imageData}`; worker → `{type:'ready'}`, `{type:'fatal', message}`, `{type:'result', id, imageData}`, `{type:'error', id, message}`. Image buffers are transferred.
-- **engine.js:** `engine.ready`, `engine.render(style, params, imageData, {timeoutMs})`, `engine.restart()`.
-- **styles.js:** `self.STYLES = { pencil, ink, charcoal }`, each `(cv, imageData, params) → ImageData`.
-- **db.js:** `saveSketch`, `listSketches`, `getImage`, `renameSketch`, `deleteSketch`, `getSettings`, `setSetting`, `exportAll`, `storageInfo`, `requestPersistence`, `resetAll`.
-- **Sliders:** Detail and Contrast, 0–100, default 50, higher = more.
+- **Worker messages:** page → `{type:'render', id, style, params:{detail, contrast, mode?, stampText?}, imageData}` or `{type:'renderStack', id, layers, imageData, live?}`; worker → `{type:'ready'}`, `{type:'fatal', message}`, `{type:'result', id, imageData}`, `{type:'error', id, message}`. Image buffers are transferred.
+- **engine.js:** `engine.ready`, `engine.render(style, params, imageData, {timeoutMs})`, `engine.renderStack(layers, imageData, {timeoutMs, live})`, `engine.restart()`, `engine.stats`, `live` events.
+- **styles.js:** `self.STYLES` with 15 style ids (3 sketch, 6 Y2K, 6 Retro — [F-contract](docs/handoffs/F-contract.md)), each `(cv, imageData, params) → ImageData`; `self.applyStack(cv, imageData, layers)` for 1–3 layers `{style, params, strength}` ([G-contract](docs/handoffs/G-contract.md)).
+- **db.js:** `saveSketch` (optional `title`, `layers`, video items with `mediaType:'video'`), `listSketches`, `getImage`, `renameSketch`, `deleteSketch`, `getSettings`, `setSetting`, `exportAll`, `storageInfo`, `requestPersistence`, `resetAll`, plus `canFit`, `layersOf`, `mediaTypeOf`, `videoExtension`.
+- **Sliders:** two per style, 0–100, default 50, higher = more; labels differ per style (`src/style-catalog.js`). Each layer also has a Strength 0–100 %.
 - **Images:** preview ≤ 800 px, saved ≤ 2048 px; original JPEG q0.9, sketch PNG, thumb JPEG ~320 px.
 
 ## Rules for every agent
