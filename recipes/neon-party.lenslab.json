@@ -1,0 +1,33 @@
+{
+  "app": "lenslab",
+  "v": 1,
+  "name": "Neon party",
+  "created": "2026-12-13T12:00:00.000Z",
+  "layers": [
+    {
+      "style": "glitch",
+      "params": {
+        "detail": 50,
+        "contrast": 60
+      },
+      "strength": 80
+    },
+    {
+      "style": "glow",
+      "params": {
+        "detail": 50,
+        "contrast": 50
+      },
+      "strength": 60
+    }
+  ],
+  "trails": {
+    "on": true,
+    "kind": "neon",
+    "decay": 70,
+    "strength": 75
+  },
+  "grain": {
+    "living": true
+  }
+}

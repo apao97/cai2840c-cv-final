@@ -1,0 +1,175 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lenslab.example/recipes/recipe.schema.json",
+  "title": "LensLab Studio recipe",
+  "description": "A look: filters (1-3 layers, bottom to top) and Lab effects. No photo and never the X-ray view. H-contract §3b. Unknown fields are ignored by the app.",
+  "type": "object",
+  "required": [
+    "layers"
+  ],
+  "properties": {
+    "app": {
+      "const": "lenslab"
+    },
+    "v": {
+      "type": "integer",
+      "const": 1,
+      "description": "Scene version. Recipes with v > 1 need a newer app."
+    },
+    "name": {
+      "type": "string",
+      "maxLength": 120
+    },
+    "created": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "layers": {
+      "$ref": "#/$defs/layers",
+      "minItems": 1
+    },
+    "split": {
+      "type": "object",
+      "description": "Person & background: the person gets `subject` filters, the background gets `layers`.",
+      "properties": {
+        "on": {
+          "type": "boolean"
+        },
+        "subject": {
+          "$ref": "#/$defs/layers"
+        },
+        "feather": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        }
+      }
+    },
+    "trails": {
+      "type": "object",
+      "description": "Ghost trails (Live and videos only).",
+      "properties": {
+        "on": {
+          "type": "boolean"
+        },
+        "kind": {
+          "enum": [
+            "ghost",
+            "neon",
+            "sketch"
+          ]
+        },
+        "decay": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "strength": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        }
+      }
+    },
+    "overlays": {
+      "type": "object",
+      "description": "Face sparkle.",
+      "properties": {
+        "on": {
+          "type": "boolean"
+        },
+        "kind": {
+          "enum": [
+            "starburst",
+            "pixel",
+            "frame",
+            "spotlight"
+          ]
+        },
+        "strength": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        }
+      }
+    },
+    "grain": {
+      "type": "object",
+      "description": "Living grain.",
+      "properties": {
+        "living": {
+          "type": "boolean"
+        }
+      }
+    }
+  },
+  "$defs": {
+    "layers": {
+      "type": "array",
+      "maxItems": 3,
+      "items": {
+        "$ref": "#/$defs/layer"
+      }
+    },
+    "layer": {
+      "type": "object",
+      "required": [
+        "style"
+      ],
+      "properties": {
+        "style": {
+          "enum": [
+            "pencil",
+            "ink",
+            "charcoal",
+            "digicam",
+            "flash",
+            "webcam",
+            "glow",
+            "glitch",
+            "crossprocess",
+            "polaroid",
+            "sepia",
+            "vhs",
+            "pixel",
+            "halftone",
+            "noir",
+            "blueprint",
+            "linework",
+            "crosshatch",
+            "stipple"
+          ]
+        },
+        "strength": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100,
+          "description": "Layer opacity in percent (default 100)."
+        },
+        "params": {
+          "type": "object",
+          "properties": {
+            "detail": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            },
+            "contrast": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            },
+            "mode": {
+              "type": "string",
+              "description": "Only for styles with modes: ink: lines | fill; digicam: stamp | clean"
+            },
+            "stampText": {
+              "type": "string",
+              "maxLength": 16
+            }
+          }
+        }
+      }
+    }
+  }
+}

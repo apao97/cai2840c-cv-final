@@ -19,8 +19,10 @@ import { createZip, safeName } from './zip.js';
 import { GROUPS, DEFAULT_STYLE, getStyle, stylesInGroup, UNKNOWN_STYLE_NAME } from './style-catalog.js';
 import {
   buildScene, readScene, migrateScene, migrateStyleParams, emptyStyleParams, defaultLab, isPlainScene,
-  withoutView, cleanParams, GRAIN_STYLES, normalizeLayers,
+  withoutView, cleanParams, GRAIN_STYLES, normalizeLayers, serializeRecipe,
 } from './scene.js';
+import { makeLink, payloadFromHash, readRecipe, recipeFileName, recipeError, MAX_FILE_BYTES } from './recipe-link.js';
+import { videoFxSupported, makeClip } from './video-fx.js';
 import { createWipe } from './ui/wipe.js';
 import { createLabPanel, XRAY_LABELS } from './ui/lab-panel.js';
 
@@ -250,6 +252,7 @@ function onEngineStatus({ state: s, message }) {
     if (!state.everReady) announce('Image engine ready.');
     state.everReady = true;
     if (!wasReady && state.photo && !state.live.open) renderPreview();          // after a restart, redraw
+    if (!wasReady) queueMicrotask(() => openPendingLink());                    // H3: #r= recipe link
   }
   if (s === 'failed') {
     const text = state.everReady ? COPY.engineStopped : (message || COPY.engineFailed);
@@ -1161,7 +1164,7 @@ el.addPicker.addEventListener('keydown', (e) => {
  */
 async function runRender(scene, imageData, opts = {}) {
   const layers = scene.layers;
-  if (isPlainScene(scene) || typeof engine.renderScene !== 'function') {
+  if ((isPlainScene(scene) && !scene.analyze) || typeof engine.renderScene !== 'function') {
     const imageOut = !opts.live && layers.length === 1 && layers[0].strength === 100
       ? await engine.render(layers[0].style, layers[0].params, imageData, opts)
       : await engine.renderStack(layers, imageData, opts);
@@ -1180,8 +1183,12 @@ async function renderPreview() {
   clearTimeout(chipTimer);
   chipTimer = setTimeout(() => { if (gen === renderGen) el.chip.hidden = false; }, CHIP_DELAY_MS);
   try {
-    const { imageData: rendered, extras } = await runRender(currentScene(photoStamp()), state.photo.preview, { frameIndex: photoFrame() });
+    const scene = currentScene(photoStamp());
+    const pal = paletteWant();
+    if (pal) scene.analyze = { palette: pal };                // H3: colours come back in extras.palette
+    const { imageData: rendered, extras } = await runRender(scene, state.photo.preview, { frameIndex: photoFrame() });
     if (gen !== renderGen) return;
+    if (extras && extras.palette) gotPalette(extras.palette);
     const out = withTrail(rendered);
     applyHints(extras, false);
     state.sketchPreview = out;
@@ -1259,6 +1266,7 @@ async function saveCurrent() {
     const top = layers[layers.length - 1];
     await db.saveSketch({
       original, sketch, thumb, style: top.style, params: top.params, layers, scene: withoutView(scene),
+      palette: savedPaletteHexes(),
       title: defaultTitleFor(layers, 'image', Date.now()),
       width: sketchCanvas.width, height: sketchCanvas.height,
       opencvVersion: engine.version || '4.13.0',
@@ -1533,12 +1541,18 @@ async function sendLiveFrame() {
   // Recordings never show X-ray. Without extras.final from the worker, record the final picture.
   if (L.recorder && scene.view !== 'final' && !L.hasFinalExtra) scene.view = 'final';
   const keepInput = liveWipe.open;                       // Compare needs the input frame afterwards
+  const pal = paletteWant();
+  if (pal && performance.now() - (L.paletteAt || 0) >= 1000) {   // flows §7.10: at most once a second
+    scene.analyze = { palette: pal };
+    L.paletteAt = performance.now();
+  }
   L.frameIndex += 1;
   try {
     const { imageData: out, extras } = await runRender(scene, frame,
       { live: true, transfer: !keepInput, sessionId: L.sessionId, frameIndex: L.frameIndex });
     if (!L.open || token !== L.token) return;
     if (extras && extras.final) L.hasFinalExtra = true;
+    if (extras && extras.palette) gotPalette(extras.palette);
     applyHints(extras, true);
     L.lastInput = keepInput ? frame : null;
     drawLive(out, scene.view === 'final' ? out : (extras && extras.final) || null);
@@ -1829,11 +1843,18 @@ async function stopRecording({ reason = 'user' } = {}) {
 }
 
 // ---------- Video review (S2b) ----------
-function openReview(clip) {
-  const title = defaultTitleFor(clip.layers, 'video', Date.now());
+/**
+ * opts (H3): fromGallery — a saved video opened for Boomerang & Speed (no Save until a new clip is
+ * made); derivedFrom — the review this new clip was made from ("Back to original"); keepOpen — swap
+ * the clip in the open sheet; title — use this title.
+ */
+function openReview(clip, { fromGallery = false, derivedFrom = null, keepOpen = false, title: given } = {}) {
+  const title = given || defaultTitleFor(clip.layers, 'video', Date.now());
+  if (keepOpen && state.review && state.review.posterUrl) URL.revokeObjectURL(state.review.posterUrl);
   const R = state.review = {
     clip, title, ext: db.videoExtension(clip.mimeType), downloaded: false, saved: false, reason: '',
     url: URL.createObjectURL(clip.blob), posterUrl: clip.thumb ? URL.createObjectURL(clip.thumb) : '',
+    fromGallery, derivedFrom, noSave: fromGallery && !derivedFrom,
   };
   el.reviewVideo.src = R.url;
   if (R.posterUrl) el.reviewVideo.poster = R.posterUrl; else el.reviewVideo.removeAttribute('poster');
@@ -1848,9 +1869,14 @@ function openReview(clip) {
   el.reviewSave.textContent = 'Save to Gallery';
   el.reviewSave.className = 'btn btn--primary';
   el.reviewDownload.className = 'btn';
-  el.reviewDiscard.textContent = 'Discard';
-  el.reviewDialog.showModal();
-  el.reviewTitle.focus();
+  el.reviewDiscard.textContent = R.noSave ? 'Close' : 'Discard';
+  el.reviewSave.hidden = R.noSave;                       // from the gallery: the original is already saved
+  el.reviewTitle.textContent = derivedFrom ? 'Your new clip' : 'Your video';
+  clipfxReset(R);
+  if (!keepOpen) {
+    el.reviewDialog.showModal();
+    el.reviewTitle.focus();
+  }
 }
 
 function reviewAlert(text) {
@@ -1921,13 +1947,14 @@ el.reviewDialog.addEventListener('close', () => {
   el.reviewVideo.removeAttribute('src');
   el.reviewVideo.load();
   if (R) {
-    const reason = R.reason || (R.downloaded ? 'closed' : 'discard');     // Esc = Discard (with Undo)
+    if (clipfx.ctrl) clipfx.ctrl.abort();                 // closing cancels a clip being made
+    const reason = R.noSave && !R.reason ? 'closed' : R.reason || (R.downloaded ? 'closed' : 'discard');     // Esc = Discard (with Undo)
     const release = () => { URL.revokeObjectURL(R.url); if (R.posterUrl) URL.revokeObjectURL(R.posterUrl); };
     if (reason === 'discard') {
       toast(COPY.videoDiscarded, {
         action: 'Undo', duration: 6000,
         // BUG G-01: the clip stays recoverable after Live has closed; the review sheet works outside Live.
-        onAction: () => { release(); if (!el.reviewDialog.open) openReview(R.clip); },
+        onAction: () => { release(); if (!el.reviewDialog.open) openReview(R.clip, { title: R.title, derivedFrom: R.derivedFrom, fromGallery: R.fromGallery }); },
         onClose: (why) => { if (why !== 'action') release(); },
       });
     } else {
@@ -2108,6 +2135,7 @@ async function openDetail(item, trigger) {
   el.detailTitle.textContent = item.title;
   el.detailMeta.textContent = detailSubtitle(item, d);
   el.detailEdit.hidden = !d.known || isVideo;            // unknown style or video: no Edit Again
+  detailExtras(item, d, isVideo);                        // H3: swatches, Save as Recipe, Boomerang & Speed
   el.detailCompare.hidden = isVideo;                     // videos have no original
   el.detailImg.hidden = isVideo;
   el.detailVideo.hidden = !isVideo;
@@ -2576,6 +2604,440 @@ el.editSideSwitch.addEventListener('change', (e) => {
 });
 
 // ---------- Lab (src/ui/lab-panel.js; H1: Living grain, X-ray; H2: trails, split, face) ----------
+// ======================================================================================
+// Wave H3 — Colour palette, Looks that match, Recipes, Boomerang & Speed (flows §7.10–7.12)
+// ======================================================================================
+
+// ---------- Colour palette ----------
+/** 'photo' | 'result' when the palette row is on, else null. */
+function paletteWant() {
+  const p = labPanel && labPanel.h3 ? labPanel.h3.palette : null;
+  return p && p.on ? p.from : null;
+}
+let lastPalette = [];
+function gotPalette(colors) {
+  lastPalette = Array.isArray(colors) ? colors : [];
+  if (labPanel && labPanel.h3) labPanel.h3.setColors(lastPalette);
+}
+/** Hexes stored with a saved photo (contract §4), only while the palette row is on. */
+function savedPaletteHexes() {
+  return paletteWant() && lastPalette.length ? lastPalette.slice(0, 8).map((c) => c.hex) : undefined;
+}
+
+async function copyHex(hex, button) {
+  try {
+    await navigator.clipboard.writeText(hex);
+    toast(`Copied ${hex}`);
+  } catch (_) {
+    toast("Couldn't copy. Select the code and copy it yourself.", { error: true });
+    const t = button && button.querySelector('.palette__hex');
+    if (t) {
+      t.classList.add('is-selectable');
+      t.tabIndex = 0;
+      const r = document.createRange();
+      r.selectNodeContents(t);
+      const sel = getSelection();
+      sel.removeAllRanges();
+      sel.addRange(r);
+      t.focus();
+    }
+  }
+}
+
+/** Replace the filters on the side being edited with a look (H-D5: filters only). Undo 6 s. */
+function applyLook(look, button) {
+  const before = { stack: state.stack.map((l) => ({ ...l })), selected: state.selected, side: state.editSide };
+  const next = normalizeStack(look.styles.map((style) => ({ style, strength: 100 })));
+  if (!next.length) return;
+  state.stack = next;
+  state.selected = next.length - 1;
+  state.shownGroup = styleOf(sel().style).group;
+  renderFilters();
+  filtersChanged();
+  if (button && button.isConnected) button.focus({ preventScroll: true });
+  toast(`Applied ${look.name}`, {
+    action: 'Undo', duration: 6000,
+    onAction: () => {
+      if (state.editSide !== before.side) setEditSide(before.side, { quiet: true });
+      state.stack = before.stack;
+      state.selected = Math.min(before.selected, before.stack.length - 1);
+      state.shownGroup = styleOf(sel().style).group;
+      renderFilters();
+      filtersChanged();
+      announce(`Filters restored.`);
+    },
+  });
+}
+
+// ---------- Recipes ----------
+/** The current look as a recipe scene: no view, no date stamp text. */
+function recipeScene() {
+  const sc = withoutView(currentScene(' '));
+  for (const l of [...sc.layers, ...sc.split.subject]) if (l.params) delete l.params.stampText;
+  return sc;
+}
+const MAX_RECIPES = 50;
+const FINDER_FOR = { split: 'pphumanseg', overlays: 'yunet' };
+const KIND_LABEL = { ghost: 'Ghost', neon: 'Neon', sketch: 'Pencil', starburst: 'Sparkles', pixel: 'Pixel hearts', frame: 'Chrome frame', spotlight: 'Spotlight' };
+
+function focusTopPill() {
+  const pills = document.querySelectorAll('#layer-tray .layer-pill__select');
+  const top = pills[pills.length - 1];
+  if (top) top.focus({ preventScroll: true });
+}
+
+/** Apply a validated recipe scene; starts any finder downloads it needs (flows §7.11). */
+function applyRecipe(scene, name) {
+  const prev = withoutView(currentScene(''));
+  restoreScene(scene);
+  renderFilters();
+  syncStageState();
+  filtersChanged();
+  for (const f of ['split', 'overlays']) {
+    if (!state.lab[f].on || models.status(FINDER_FOR[f]).state === 'ready') continue;
+    models.ensure(FINDER_FOR[f]).then(() => { labPanel.render(); filtersChanged(); }).catch((err) => {
+      if (err && err.reason === 'cancelled') return;
+      state.lab[f].on = false;
+      if (f === 'split') onSplitChanged();
+      labPanel.render();
+      filtersChanged();
+      toast(f === 'split' ? "Couldn't download the person finder. Check your connection, then turn it on again."
+        : "Couldn't download the face finder. Check your connection, then turn it on again.", { error: true });
+    });
+  }
+  labPanel.render();
+  focusTopPill();
+  toast(`Using ${name || 'recipe'}`, {
+    action: 'Undo', duration: 6000,
+    onAction: () => { restoreScene(prev); renderFilters(); syncStageState(); filtersChanged(); announce('Previous look restored.'); },
+  });
+}
+
+/** S9 summary for a recipe (flows §7.11): {name, rows:[[dt, dd]], note, download}. */
+function recipeSummary(scene, name) {
+  const fl = (ls) => ls.map((l) => `${labelOf(l.style)} ${l.strength} %`).join(', ');
+  const rows = [];
+  if (scene.split.on) rows.push(['Filters', `Filters: Person: ${fl(scene.split.subject)} · Background: ${fl(scene.layers)}`]);
+  else rows.push(['Filters', `Filters: ${fl(scene.layers)}`]);
+  const fx = [];
+  if (scene.split.on) fx.push('Person & background');
+  if (scene.overlays.on) fx.push(`Face sparkle (${KIND_LABEL[scene.overlays.kind]})`);
+  if (scene.trails.on) fx.push(`Ghost trails (${KIND_LABEL[scene.trails.kind]})`);
+  if (scene.grain.living) fx.push('Living grain');
+  rows.push(['Effects', `Effects: ${fx.length ? fx.join(', ') : 'none'}`]);
+  let bytes = 0;
+  for (const f of ['split', 'overlays']) if (scene[f].on && models.status(FINDER_FOR[f]).state !== 'ready') bytes += MODEL_BYTES[FINDER_FOR[f]];
+  return {
+    name, rows,
+    note: "This replaces your current filters and effects. Your photos aren't touched.",
+    download: bytes ? `Needs a one-time download of ${(bytes / 1e6).toLocaleString(undefined, { maximumFractionDigits: 1 })} MB.` : '',
+  };
+}
+
+const recipeDlg = {
+  dialog: document.getElementById('recipe-dialog'),
+  body: document.getElementById('recipe-dialog-body'),
+  cancel: document.getElementById('recipe-dialog-cancel'),
+  use: document.getElementById('recipe-dialog-use'),
+  pending: null,
+  trigger: null,
+};
+/** S9: confirm a recipe from a file, paste or link; or show why it can't be used. */
+function openRecipeConfirm(result, { onUsed } = {}) {
+  const D = recipeDlg;
+  D.trigger = document.activeElement;
+  D.body.replaceChildren();
+  if (result.ok) {
+    const sum = recipeSummary(result.scene, result.name);
+    const mk = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
+    if (sum.name) D.body.append(mk('p', 'recipe-confirm__name', sum.name));
+    const dl = mk('dl', 'recipe-confirm__summary');
+    for (const [dt, dd] of sum.rows) dl.append(mk('dt', '', dt), mk('dd', '', dd));
+    D.body.append(dl, mk('p', 'recipe-confirm__note', sum.note));
+    if (sum.download) D.body.append(mk('p', 'recipe-confirm__download', sum.download));
+    D.pending = { scene: result.scene, name: result.name, onUsed };
+    D.use.hidden = false;
+    D.cancel.textContent = 'Not Now';
+  } else {
+    const p = document.createElement('p');
+    p.className = 'recipe-confirm__error';
+    p.setAttribute('role', 'alert');
+    p.textContent = recipeError(result);
+    D.body.append(p);
+    D.pending = null;
+    D.use.hidden = true;
+    D.cancel.textContent = 'Close';
+  }
+  if (!D.dialog.open) D.dialog.showModal();
+  D.cancel.focus();                                      // H-D6: the safe choice has focus
+}
+recipeDlg.cancel.addEventListener('click', () => recipeDlg.dialog.close());
+recipeDlg.use.addEventListener('click', () => {
+  const p = recipeDlg.pending;
+  recipeDlg.pending = null;
+  recipeDlg.trigger = null;                              // focus goes to the top pill instead
+  recipeDlg.dialog.close();
+  if (p) { applyRecipe(p.scene, p.name); if (p.onUsed) p.onUsed(); }
+});
+recipeDlg.dialog.addEventListener('close', () => {
+  recipeDlg.pending = null;
+  const t = recipeDlg.trigger;
+  recipeDlg.trigger = null;
+  if (t && t.isConnected && typeof t.focus === 'function') t.focus({ preventScroll: true });
+});
+
+/** #r= link: removed from the address bar at once (flows §7.11), confirmed once the engine is ready. */
+const PENDING_LINK = { payload: payloadFromHash(location.hash) };
+if (PENDING_LINK.payload) history.replaceState(null, '', location.pathname + location.search);
+async function openPendingLink() {
+  const payload = PENDING_LINK.payload;
+  if (!payload || !state.engineReady) return;
+  PENDING_LINK.payload = null;
+  openRecipeConfirm(await readRecipe({ payload }));
+}
+// A recipe link pasted into a tab where the app is already open only changes the hash.
+addEventListener('hashchange', () => {
+  const payload = payloadFromHash(location.hash);
+  if (!payload) return;
+  history.replaceState(null, '', location.pathname + location.search);
+  PENDING_LINK.payload = payload;
+  openPendingLink();
+});
+
+async function saveRecipeNamed(name, scene) {
+  const list = await db.getRecipes();
+  if (list.length >= MAX_RECIPES) return 'full';
+  await db.saveRecipe({ name, scene });
+  toast('Recipe saved');
+  return 'ok';
+}
+
+function downloadText(text, filename, type = 'application/json') {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  downloadUrl(url, filename);
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+function downloadRecipe(rec) {
+  downloadText(serializeRecipe(rec.scene, { name: rec.name, created: rec.created || new Date().toISOString() }), recipeFileName(rec.name));
+  toast('Recipe downloaded');
+}
+
+async function importRecipeText(text, onUsed) {
+  const r = await readRecipe({ text });
+  if (!r.ok) { toast(recipeError(r), { error: true }); return; }
+  openRecipeConfirm(r, { onUsed });
+}
+
+const h3Api = {
+  announce: (t) => announce(t),
+  palette: {
+    changed: ({ on }) => {
+      if (!on) lastPalette = [];
+      L.paletteAt = 0;
+      if (!state.live.open) renderPreview();
+    },
+    copy: copyHex,
+    applyLook,
+  },
+  recipes: {
+    list: () => db.getRecipes(),
+    defaultName: () => `${bgStack().map((l) => labelOf(l.style)).join(' + ')} look`,
+    save: (name) => saveRecipeNamed(name, recipeScene()),
+    use: (rec) => {
+      const r = { ok: true, scene: rec.scene, name: rec.name };
+      applyRecipe(r.scene, r.name);
+    },
+    download: downloadRecipe,
+    copyLink: async (rec) => {
+      const res = await makeLink(rec.scene, { name: rec.name, base: location.origin + location.pathname });
+      if (!res.ok) {
+        toast('This recipe is too big for a link. Download the file instead.', { error: true, action: 'Download', onAction: () => downloadRecipe(rec) });
+        return;
+      }
+      try { await navigator.clipboard.writeText(res.url); toast('Link copied. It shares your settings, not your photos.'); }
+      catch (_) { toast("Couldn't copy the link. Download the file instead.", { error: true, action: 'Download', onAction: () => downloadRecipe(rec) }); }
+    },
+    rename: (rec, name) => db.saveRecipe({ ...rec, name }),
+    remove: async (rec) => {
+      await db.deleteRecipe(rec.id);
+      await labPanel.h3.refreshRecipes();
+      const save = document.getElementById('recipe-save-current');
+      if (save) save.focus({ preventScroll: true });
+      toast('Recipe deleted', {
+        action: 'Undo', duration: 6000,
+        onAction: async () => { await db.saveRecipe(rec); await labPanel.h3.refreshRecipes(); },
+      });
+    },
+    importText: (text) => importRecipeText(text, () => labPanel.h3.clearPaste()),
+    importFile: async (file) => {
+      if (file.size > MAX_FILE_BYTES) { toast(recipeError({ code: 'tooBig' }), { error: true }); return; }
+      importRecipeText(await file.text());
+    },
+  },
+};
+
+// ---------- Detail sheet: swatches, Save as Recipe, Boomerang & Speed ----------
+const detailPaletteEl = document.getElementById('detail-palette');
+const detailRecipeBtn = document.getElementById('detail-recipe');
+const detailClipfxBtn = document.getElementById('detail-clipfx');
+function detailExtras(item, d, isVideo) {
+  const hexes = Array.isArray(item.palette) ? item.palette : [];
+  detailPaletteEl.replaceChildren(...hexes.map((hex) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'palette__swatch';
+    b.setAttribute('aria-label', `Copy ${hex}`);
+    b.style.setProperty('--c', hex);
+    const chip = document.createElement('span'); chip.className = 'palette__chip'; chip.setAttribute('aria-hidden', 'true');
+    const t = document.createElement('span'); t.className = 'palette__hex'; t.textContent = hex;
+    b.append(chip, t);
+    b.addEventListener('click', () => copyHex(hex, b));
+    const li = document.createElement('li'); li.append(b); return li;
+  }));
+  detailPaletteEl.hidden = !hexes.length;
+  detailRecipeBtn.hidden = !d.known || isVideo;
+  detailClipfxBtn.hidden = !isVideo || !videoFxSupported();
+}
+detailRecipeBtn.addEventListener('click', async () => {
+  const item = state.detail && state.detail.meta;
+  if (!item) return;
+  const scene = withoutView(migrateScene(db.sceneOf ? db.sceneOf(item) : item));
+  for (const l of [...scene.layers, ...scene.split.subject]) if (l.params) delete l.params.stampText;
+  const res = await saveRecipeNamed(`${item.title} look`, scene);
+  if (res === 'full') toast('You have 50 recipes, the most this app keeps. Delete one to save another.', { error: true });
+});
+detailClipfxBtn.addEventListener('click', async () => {
+  const item = state.detail && state.detail.meta;
+  if (!item) return;
+  const [video, thumb] = await Promise.all([db.getImage(item.id, 'video'), db.getImage(item.id, 'thumb')]);
+  if (!video) { el.detailStatus.textContent = COPY.itemMissing; return; }
+  const layers = db.layersOf ? db.layersOf(item) : [];
+  el.detailDialog.close();
+  openReview({
+    blob: video, thumb, durationMs: item.durationMs || 0, mimeType: item.mimeType || video.type, hasAudio: false,
+    layers: layers.length ? layers : [{ style: item.style, params: item.params, strength: 100 }],
+    scene: db.sceneOf ? db.sceneOf(item) : undefined, width: item.width, height: item.height, note: '',
+  }, { fromGallery: true, title: item.title });
+  clipfx.toggle.setAttribute('aria-expanded', 'true');
+  clipfx.body.hidden = false;
+  clipfx.boomerang.focus();
+});
+
+// ---------- Boomerang & Speed in the review sheet (flows §7.12) ----------
+const clipfx = {
+  unsupported: document.getElementById('clipfx-unsupported'),
+  toggle: document.getElementById('clipfx-toggle'),
+  body: document.getElementById('clipfx-body'),
+  boomerang: document.getElementById('clipfx-boomerang'),
+  speed: document.getElementById('clipfx-speed'),
+  speedHelp: document.getElementById('clipfx-speed-help'),
+  make: document.getElementById('clipfx-make'),
+  progress: document.getElementById('clipfx-progress'),
+  meter: document.getElementById('clipfx-meter'),
+  status: document.getElementById('clipfx-status'),
+  cancel: document.getElementById('clipfx-cancel'),
+  back: document.getElementById('clipfx-back'),
+  error: document.getElementById('clipfx-error'),
+  ctrl: null,
+};
+const clipSpeed = () => Number((clipfx.speed.querySelector('input:checked') || { value: '1' }).value);
+function clipfxSync() {
+  const ready = clipfx.boomerang.checked || clipSpeed() !== 1;
+  const busy = !!clipfx.ctrl;
+  clipfx.make.setAttribute('aria-disabled', ready && !busy ? 'false' : 'true');
+  if (ready) clipfx.make.removeAttribute('aria-describedby'); else clipfx.make.setAttribute('aria-describedby', 'clipfx-make-why');
+  clipfx.speedHelp.hidden = clipSpeed() === 1;
+  clipfx.progress.hidden = !busy;
+  for (const b of [el.reviewSave, el.reviewDownload, el.reviewDiscard]) {
+    if (busy) b.setAttribute('aria-disabled', 'true');
+    else if (!(b === el.reviewSave && state.review && state.review.noSave)) b.removeAttribute('aria-disabled');
+  }
+  el.reviewVideo.toggleAttribute('inert', busy);
+  el.reviewDialog.classList.toggle('is-making', busy);
+  clipfx.make.hidden = busy;
+}
+/** Called by openReview: reset the group for a fresh clip. */
+function clipfxReset(R) {
+  const ok = videoFxSupported();
+  clipfx.unsupported.hidden = ok;
+  clipfx.toggle.hidden = !ok || !!R.derivedFrom;
+  clipfx.body.hidden = true;
+  clipfx.toggle.setAttribute('aria-expanded', 'false');
+  clipfx.boomerang.checked = false;
+  document.getElementById('clipfx-speed-1').checked = true;
+  clipfx.back.hidden = !R.derivedFrom;
+  clipfx.error.hidden = true;
+  clipfxSync();
+}
+clipfx.toggle.addEventListener('click', () => {
+  const open = clipfx.toggle.getAttribute('aria-expanded') !== 'true';
+  clipfx.toggle.setAttribute('aria-expanded', String(open));
+  clipfx.body.hidden = !open;
+});
+clipfx.boomerang.addEventListener('change', clipfxSync);
+clipfx.speed.addEventListener('change', clipfxSync);
+clipfx.cancel.addEventListener('click', () => { if (clipfx.ctrl) clipfx.ctrl.abort(); });
+clipfx.make.addEventListener('click', async () => {
+  const R = state.review;
+  if (!R || clipfx.ctrl || clipfx.make.getAttribute('aria-disabled') === 'true') return;
+  const boomerang = clipfx.boomerang.checked;
+  const speed = clipSpeed();
+  const ctrl = clipfx.ctrl = new AbortController();
+  el.reviewVideo.pause();
+  clipfx.meter.value = 0;
+  clipfx.error.hidden = true;
+  clipfx.status.textContent = 'Making your clip… 0 %';
+  clipfxSync();
+  let lastPct = -1;
+  try {
+    const out = await makeClip(R.clip.blob, {
+      boomerang, speed, signal: ctrl.signal,
+      onProgress: (f) => {
+        const pct = Math.round(f * 100);
+        if (pct === lastPct) return;
+        lastPct = pct;
+        clipfx.meter.value = pct;
+        if (pct % 10 === 0) clipfx.status.textContent = `Making your clip… ${pct} %`;
+      },
+    });
+    if (!out.blob.size) throw new Error('empty clip');
+    clipfx.ctrl = null;
+    const labels = R.clip.layers.map((l) => labelOf(l.style)).join(' + ');
+    const date = fmtDate(Date.now());
+    const title = boomerang ? `${labels} boomerang, ${date}` : `${labels} video, ${speed}×, ${date}`;
+    const derived = {
+      ...R.clip, ...out, note: '', boomerang, speed,
+      thumb: R.clip.thumb, layers: R.clip.layers, scene: R.clip.scene,
+    };
+    const original = R;
+    original.reason = 'replaced';
+    // swap the sheet to the new clip without closing it
+    URL.revokeObjectURL(original.url);
+    openReview(derived, { title, derivedFrom: original, keepOpen: true });
+    const info = [boomerang ? 'Boomerang' : '', speed !== 1 ? `${speed}×` : '', 'No sound'].filter(Boolean).join(' · ');
+    el.reviewInfo.textContent = `${el.reviewInfo.textContent.split(' · ').slice(0, 3).join(' · ')} · ${info}`;
+    el.reviewTitle.textContent = 'Your new clip';
+    announce(`New clip ready, ${spokenDuration(out.durationMs)}.`);
+    el.reviewVideo.focus();
+  } catch (err) {
+    clipfx.ctrl = null;
+    clipfxSync();
+    if (err && err.name === 'AbortError') { clipfx.status.textContent = ''; announce('Clip cancelled.'); clipfx.make.focus(); return; }
+    console.error(err);
+    clipfx.error.textContent = "Couldn't make the new clip. Your original video is safe.";
+    clipfx.error.hidden = false;
+  }
+});
+clipfx.back.addEventListener('click', () => {
+  const R = state.review;
+  if (!R || !R.derivedFrom) return;
+  const orig = R.derivedFrom;
+  URL.revokeObjectURL(R.url);
+  R.reason = 'replaced';
+  openReview(orig.clip, { title: orig.title, fromGallery: orig.fromGallery, keepOpen: true });
+  clipfx.toggle.focus();
+});
+
 labPanel = createLabPanel({
   section: el.labSection,
   sheet: el.labSheet,
@@ -2590,6 +3052,7 @@ labPanel = createLabPanel({
     recording: !!state.live.recorder,
   }),
   models,
+  h3: h3Api,
   onChange: (lab, what) => {
     if (what === 'split') onSplitChanged();
     if (what === 'split' || what === 'overlays') { state.hints = { noPerson: false, noFace: false }; renderBadges(); }

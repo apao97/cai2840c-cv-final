@@ -9,3 +9,6 @@ tests/playwright-report/
 # Netlify CLI local state
 .netlify/
 .DS_Store
+# Python
+__pycache__/
+*.pyc

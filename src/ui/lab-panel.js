@@ -5,11 +5,13 @@
 // (.lab-section, Studio side panel or the right-hand column in wide Live) or in the phone
 // half sheet (dialog.lab-sheet). The "Lab · n" buttons open the sheet on phones.
 // H1 rows: Looks › Living grain, X-ray. H2 rows (ui/lab-h2.js): Motion › Ghost trails; People › Person &
-// background, Face sparkle — only when `o.models` is given. H3 rows come later (no dead switches).
+// background, Face sparkle — only when `o.models` is given. H3 rows (ui/lab-h3.js): Colour › Colour palette;
+// Share › Recipes — only when `o.h3` is given.
 //
 // The panel never owns the scene: it reads `getLab()` and reports edits through `onChange(lab, what)`.
 
 import { createH2Rows } from './lab-h2.js';
+import { createH3Rows } from './lab-h3.js';
 
 const COPY = {
   looks: 'Looks',
@@ -55,6 +57,7 @@ function h(tag, props = {}, ...kids) {
  * @param {(open:boolean) => void} [o.onSectionToggle]   remember the section's open state
  * @param {() => void} [o.beforeSheetOpen]               e.g. close Adjust (never both open)
  * @param {object} [o.models]  finder API for H2 rows: {status(name), ensure(name), cancel(name)}
+ * @param {object} [o.h3]      API for the H3 rows (Colour palette, Recipes): see ui/lab-h3.js
  */
 export function createLabPanel(o) {
   const { section, sheet, buttons, getLab, onChange, announce, context, isWide } = o;
@@ -103,6 +106,8 @@ export function createLabPanel(o) {
     h('ul', { class: 'lab__rows' }, grainRow, xrayRow)));
   const h2 = o.models ? createH2Rows({ h, getLab, onChange, announce, context, models: o.models }) : null;
   if (h2) content.append(...h2.groups);
+  const h3 = o.h3 ? createH3Rows({ h, api: o.h3 }) : null;
+  if (h3) content.append(...h3.groups);
 
   // ----- events -----
   grainSwitch.addEventListener('change', () => {
@@ -153,6 +158,7 @@ export function createLabPanel(o) {
     const r = document.getElementById(`xray-${on ? lab.view : lastXray}`);
     if (r) r.checked = true;
     if (h2) h2.render();
+    if (h3) h3.render();
     // Counts
     const n = count();
     for (const b of buttons) {
@@ -211,5 +217,5 @@ export function createLabPanel(o) {
   place();
   render();
 
-  return { render, place, openSheet, closeSheet, setXray, setSectionOpen, content };
+  return { render, place, openSheet, closeSheet, setXray, setSectionOpen, content, h3 };
 }

@@ -122,6 +122,13 @@
       extras.final = img;
       img = viewed;
     }
+    // H3 palette (contract §3a): only when asked (scene.analyze.palette = 'photo' | 'result');
+    // 'result' reads the final picture, never the X-ray view. Not part of saved scenes or recipes.
+    const want = scene.analyze && scene.analyze.palette;
+    const pal = root.FX && root.FX.palette;
+    if ((want === 'photo' || want === 'result') && pal && typeof pal.extract === 'function') {
+      try { extras.palette = pal.extract(cv, want === 'photo' ? imageData : (extras.final || img), 5); } catch (_) { /* no palette this time */ }
+    }
     return Object.keys(extras).length ? { imageData: img, extras } : { imageData: img };
   }
 

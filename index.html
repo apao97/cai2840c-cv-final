@@ -250,6 +250,35 @@
       <p class="note" id="review-info"></p>
       <p class="note" id="review-note" hidden></p>
       <p class="status status--error" id="review-alert" role="alert" hidden></p>
+      <p class="note vfx__unsupported" id="clipfx-unsupported" hidden>Boomerang and speed aren't available in this browser.</p>
+      <button type="button" class="btn disclosure vfx__toggle" id="clipfx-toggle" aria-expanded="false" aria-controls="clipfx-body"><span>Boomerang &amp; Speed</span></button>
+      <section class="vfx" id="clipfx-body" aria-labelledby="clipfx-heading" hidden>
+        <h3 class="vfx__heading" id="clipfx-heading">Make a new clip</h3>
+        <div class="lab-row">
+          <div class="lab-row__head">
+            <label class="lab-row__name" for="clipfx-boomerang">Boomerang</label>
+            <input type="checkbox" class="switch" id="clipfx-boomerang" role="switch" aria-describedby="clipfx-boomerang-help">
+          </div>
+          <p class="lab-row__desc" id="clipfx-boomerang-help">Plays forward, then backward. Uses the first 6 seconds. No sound.</p>
+        </div>
+        <fieldset class="segmented vfx__speed" id="clipfx-speed" aria-describedby="clipfx-speed-help">
+          <legend class="sr-only">Speed</legend>
+          <div class="segmented__option"><input type="radio" name="clipfx-speed" id="clipfx-speed-05" value="0.5" aria-label="Half speed"><label for="clipfx-speed-05">0.5×</label></div>
+          <div class="segmented__option"><input type="radio" name="clipfx-speed" id="clipfx-speed-1" value="1" checked aria-label="Normal speed"><label for="clipfx-speed-1">1×</label></div>
+          <div class="segmented__option"><input type="radio" name="clipfx-speed" id="clipfx-speed-2" value="2" aria-label="Double speed"><label for="clipfx-speed-2">2×</label></div>
+        </fieldset>
+        <p class="field__help vfx__speed-help" id="clipfx-speed-help" hidden>Changing speed removes the sound.</p>
+        <button type="button" class="btn btn--primary btn--block vfx__make" id="clipfx-make" aria-disabled="true" aria-describedby="clipfx-make-why">Make Clip</button>
+        <span class="sr-only" id="clipfx-make-why">Choose Boomerang or a speed first</span>
+        <div class="vfx__progress" id="clipfx-progress" hidden>
+          <progress class="meter-progress" id="clipfx-meter" max="100" value="0" aria-labelledby="clipfx-status"></progress>
+          <p id="clipfx-status" role="status">Making your clip… 0 %</p>
+          <button type="button" class="btn" id="clipfx-cancel">Cancel</button>
+        </div>
+        <p class="vfx__hint" id="clipfx-hint">This takes about as long as the clip.</p>
+        <p class="vfx__error" id="clipfx-error" role="alert" hidden></p>
+      </section>
+      <button type="button" class="btn btn--link vfx__back" id="clipfx-back" hidden>Back to original</button>
     </div>
     <div class="sheet__footer">
       <button type="button" class="btn btn--primary" id="review-save">Save to Gallery</button>
@@ -267,6 +296,7 @@
     <div class="sheet__body">
       <div class="sheet__media" id="detail-media"><img id="detail-img" alt=""><canvas id="detail-canvas" width="1" height="1" role="img" aria-label="Compare view" hidden></canvas><video id="detail-video" controls playsinline preload="metadata" hidden></video></div>
       <p class="note" id="detail-meta"></p>
+      <ul class="palette palette--inline" id="detail-palette" aria-label="Main colours" hidden></ul>
       <form id="rename-form" class="controls__row" hidden>
         <label for="rename-input" class="sr-only">Name</label>
         <input type="text" id="rename-input" class="text-input" maxlength="120" autocomplete="off">
@@ -280,6 +310,8 @@
       <button type="button" class="btn compare-toggle" id="detail-compare" aria-pressed="false"><span class="icon-compare" aria-hidden="true"></span><span class="compare-toggle__text">Compare</span></button>
       <button type="button" class="btn" id="detail-rename">Rename</button>
       <button type="button" class="btn" id="detail-edit">Edit Again</button>
+      <button type="button" class="btn" id="detail-recipe">Save as Recipe</button>
+      <button type="button" class="btn" id="detail-clipfx" hidden>Boomerang &amp; Speed</button>
       <button type="button" class="btn btn--primary" id="detail-download">Download</button>
     </div>
   </dialog>
@@ -336,6 +368,16 @@
     <div class="sheet__footer">
       <button type="button" class="btn" id="confirm-cancel">Cancel</button>
       <button type="button" class="btn btn--destructive" id="confirm-ok">Delete</button>
+    </div>
+  </dialog>
+
+  <!-- S9: Use this recipe? (flows §7.11, H-D6) -->
+  <dialog id="recipe-dialog" class="alert glass recipe-confirm" role="alertdialog" aria-labelledby="recipe-dialog-title" aria-describedby="recipe-dialog-body">
+    <div class="sheet__header"><h2 class="sheet__title" id="recipe-dialog-title">Use this recipe?</h2></div>
+    <div class="sheet__body" id="recipe-dialog-body"></div>
+    <div class="sheet__footer">
+      <button type="button" class="btn" id="recipe-dialog-cancel" autofocus>Not Now</button>
+      <button type="button" class="btn btn--primary" id="recipe-dialog-use">Use Recipe</button>
     </div>
   </dialog>
 

@@ -1,0 +1,16 @@
+{
+  "app": "lenslab",
+  "v": 1,
+  "name": "Midnight",
+  "created": "2026-12-13T12:00:00.000Z",
+  "layers": [
+    {
+      "style": "noir",
+      "params": {
+        "detail": 55,
+        "contrast": 70
+      },
+      "strength": 100
+    }
+  ]
+}

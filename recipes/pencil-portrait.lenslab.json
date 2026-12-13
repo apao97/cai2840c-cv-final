@@ -1,0 +1,35 @@
+{
+  "app": "lenslab",
+  "v": 1,
+  "name": "Pencil portrait, VHS background",
+  "created": "2026-12-13T12:00:00.000Z",
+  "layers": [
+    {
+      "style": "vhs",
+      "params": {
+        "detail": 50,
+        "contrast": 50
+      },
+      "strength": 100
+    }
+  ],
+  "split": {
+    "on": true,
+    "feather": 60,
+    "subject": [
+      {
+        "style": "pencil",
+        "params": {
+          "detail": 60,
+          "contrast": 55
+        },
+        "strength": 100
+      }
+    ]
+  },
+  "overlays": {
+    "on": true,
+    "kind": "starburst",
+    "strength": 70
+  }
+}

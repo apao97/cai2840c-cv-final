@@ -38,3 +38,12 @@ Owner: orchestrator. Each entry names the decision, the reason, and who it affec
 ## Wave H (2026-12-12)
 - Architecture: docs/architecture.md; binding contract and decisions H-D1…H-D12: docs/handoffs/H-contract.md §6.
 - H-D12: model licences at /vendor/LICENSES-models.txt.
+
+## Wave H3 / checkpoint 5 (2026-12-13)
+- H3-D1: The palette is computed in the worker as part of `renderScene` when `scene.analyze.palette` is set ('photo' = input, 'result' = final pre-X-ray image); no new worker message. In Live it is requested at most once a second. `cv.kmeans` (KMEANS_PP_CENTERS, 3 attempts, `setRNGSeed` when present) with a deterministic JS k-means fallback; output sorted by share, ties by hex.
+- H3-D2: Look buttons take their name from the visible text (WCAG 2.5.3 label in name); "Replaces your filters." is the accessible description (supersedes the aria-label wording in flows §7.10).
+- H3-D3: Share links: `'z'` + base64url(deflate-raw) or `'j'` + base64url(JSON); refused above 2,000 characters. A `#r=` link pasted into an open tab is handled on `hashchange` as well as on load.
+- H3-D4: Recipes strip the Digicam date stamp text; Save as Recipe from the detail sheet uses the item's full scene.
+- H3-D5: Boomerang copies ≤ 120 frames (first 6 s) into ≤ 480 px canvases; Speed re-records while playing at the new rate (flat memory). Sound is always dropped. A saved gallery video opens in the review sheet with Save hidden until a new clip is made.
+- H3-D6: Python bridge `python/lenslab_recipe.py` ports pencil, ink, charcoal, sepia, noir, pixel, blueprint, linework with the same slider mapping; other styles and browser-only effects are skipped with a warning.
+- Sign-off CP5: 182/182 unit, 96/96 Chromium e2e against the OpenCV stub, 7/7 Python unittest, axe 0 serious/critical. Real OpenCV.js + models still to be checked on the live site.

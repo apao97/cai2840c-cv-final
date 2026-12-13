@@ -1,39 +1,62 @@
-# Sketch Studio — Photo-to-Sketch (CAI2840C final project)
+# LensLab Studio (CAI2840C computer vision final project)
 
-Turn a photo into a **pencil sketch, ink outline or charcoal drawing** in your browser. Upload a photo or take one with your webcam, pick a style, and adjust **Detail** and **Contrast**. Every sketch you save goes into a gallery that survives a page refresh.
+A camera-and-photo lab that runs **entirely in your browser**. Upload a photo or go **Live** with your webcam, stack up to three filters, add computer-vision effects, and save photos and videos to a gallery that survives a page refresh. Your photos never leave your device.
 
-- **Computer vision:** [OpenCV.js](https://docs.opencv.org/4.13.0/) **4.13.0** (OpenCV compiled to WebAssembly), running in a Web Worker so the page never freezes.
-- **Storage:** IndexedDB database `sketch-studio` (original photo, sketch and thumbnail Blobs, plus settings and history).
-- **Hosting:** a static site on Netlify. No servers, no functions, no API keys. **Your photos never leave your device.**
+**What it does**
+- **19 styles in four groups**, each with two sliders and a Strength: Sketch (Pencil, Ink, Charcoal), Y2K (Digicam, Flash, Webcam, Glow, Glitch, Cross-process), Retro (Polaroid, Sepia, VHS, 8-bit, Comic dots, Noir) and Draft (Blueprint, Linework, Crosshatch, Stipple).
+- **Live camera** with stacks of up to 3 filters, photo capture and video recording.
+- **Lab effects:**
+  - Living grain: film grain that moves.
+  - X-ray: edge and brightness views.
+  - Compare: a split-wipe between the photo and the result.
+  - Ghost trails: optical-flow motion trails.
+  - Person & background: separate filters for each, using PP-HumanSeg segmentation.
+  - Face sparkle: overlays that follow faces, using YuNet face detection.
+  - Colour palette: k-means main colours, plus "Looks that match" presets.
+- **Sharing:** save a look as a **recipe**, download it as a `.lenslab.json` file or copy a share link (`#r=…`; it shares settings, never photos). The same recipe runs in **Python/OpenCV** ([`python/`](python/README.md)).
+- **Boomerang & Speed:** make a new clip from a recording (forward and back, or 0.5×/2×), re-encoded on the device.
+
+**How it's built**
+- **Computer vision:** [OpenCV.js](https://docs.opencv.org/4.13.0/) **4.13.0** (OpenCV compiled to WebAssembly) in one Web Worker, so the page never freezes. ONNX models run with `cv.dnn` (`FaceDetectorYN`, `readNetFromONNX`).
+- **Storage:** IndexedDB database `sketch-studio` (image and video Blobs, settings, recipes).
+- **Hosting:** a static site on Netlify. No servers, no functions, no API keys.
 - Plain HTML, CSS and JavaScript (ES modules); no framework and no bundler.
 
-Design and research: [`docs/README.md`](docs/README.md) · flows [`docs/design/flows.md`](docs/design/flows.md) · visual spec [`docs/design/visual-spec.md`](docs/design/visual-spec.md) · decisions [`docs/handoffs/decisions.md`](docs/handoffs/decisions.md) · tests [`docs/test-report.md`](docs/test-report.md).
+Design and research: [`docs/README.md`](docs/README.md) · architecture [`docs/architecture.md`](docs/architecture.md) · flows [`docs/design/flows.md`](docs/design/flows.md) · visual spec [`docs/design/visual-spec.md`](docs/design/visual-spec.md) · decisions [`docs/handoffs/decisions.md`](docs/handoffs/decisions.md) · tests [`docs/test-report.md`](docs/test-report.md).
 
 ## How it works
 ```
-Upload / webcam ─► downscale (≤ 2048 px save, ≤ 800 px preview) ─► engine.js ─postMessage─► sketch.worker.js
-                                                                     ▲  watchdog 15 s          │ opencv.js 4.13.0 (Wasm)
-Canvas preview ◄─────────────────── ImageData (transferred) ─────────┘                         │ styles.js: pencil/ink/charcoal
-Save ─► toBlob (JPEG original, PNG sketch, JPEG thumb) ─► db.js: one IndexedDB transaction ─► Gallery
+Upload / webcam ─► downscale (≤ 2048 px save, ≤ 800 px preview, ~480 px Live) ─► engine.js ─postMessage─► sketch.worker.js
+                                                                                  ▲  watchdog          │ opencv.js 4.13.0 (Wasm)
+Canvas preview ◄──────────────── {imageData, extras} (transferred) ──────────────┘                     │ styles.js + fx/*: Scene pipeline
+Save ─► toBlob / MediaRecorder ─► db.js: one IndexedDB transaction ─► Gallery         segment → layers → trails → faces → view (+ palette)
 ```
 
 | File | What it does |
 |---|---|
-| `index.html`, `src/app.js` | Page and UI wiring (upload, camera, sliders, gallery, Repair panel) |
+| `index.html`, `src/app.js` | Page and UI wiring (upload, Live, filters, Lab, gallery, review sheet, Repair panel) |
+| `src/scene.js` | The Scene model: one JSON shape for edits, saved items and recipes; strict recipe validation |
+| `src/ui/lab-panel.js`, `src/ui/lab-h2.js`, `src/ui/lab-h3.js`, `src/ui/wipe.js` | Lab rows (Looks, Motion, People, Colour, Share) and the Compare wipe |
+| `src/ui/palette.js` | "Looks that match" rules (palette statistics → presets), as data |
+| `src/recipe-link.js` | Recipe files and `#r=` share links (deflate + base64url, 2,000-character cap) |
+| `src/video-fx.js`, `src/recorder.js` | Boomerang & Speed re-encoding; canvas recording |
 | `src/image-input.js`, `src/camera.js`, `src/zip.js` | Decode and downscale photos, webcam capture, `.zip` export |
-| `src/engine.js`, `src/sketch.worker.js` | Loads OpenCV in a classic worker; render queue, watchdog, restart |
-| `src/styles.js` | The three sketch pipelines (every `cv.Mat` deleted in `finally`) |
-| `src/db.js` | IndexedDB schema v1, save/list/delete, quota, export, reset |
+| `src/engine.js`, `src/sketch.worker.js` | Loads OpenCV in a classic worker; render queue, sessions, models, watchdog, restart |
+| `src/styles.js` | The 19 style pipelines and filter stacks (every `cv.Mat` deleted in `finally`) |
+| `src/fx/*.js` | Scene pipeline: `segment` (PP-HumanSeg), `temporal` (motion trails, Farneback flow), `face` (YuNet), `views` (X-ray), `palette` (k-means), `models` (ONNX loader) |
+| `src/db.js` | IndexedDB schema v1: save/list/delete, recipes, quota, export, reset |
 | `src/styles.css` | Liquid-Glass-style design tokens and components (light and dark) |
-| `netlify.toml`, `_headers`, `scripts/fetch-opencv.sh` | Netlify build and headers |
+| `netlify.toml`, `_headers`, `scripts/fetch-opencv.sh`, `scripts/fetch-models.sh` | Netlify build (OpenCV.js and the two ONNX models, SHA-256 checked) and headers |
+| `recipes/` | Recipe JSON Schema (2020-12) and example recipes |
+| `python/` | `lenslab_recipe.py`: apply a recipe with cv2 (8 styles) |
 | `tests/` | Unit, contract and Playwright end-to-end tests |
 
 ## Run it locally
 You need a local web server. Opening `index.html` from disk (`file://`) won't work, because workers and the camera need a real origin.
 
-1. Download OpenCV.js once. The file is about 10–11 MB, is not committed to Git, and lands in `vendor/`:
+1. Download OpenCV.js and the two models once. They are not committed to Git and land in `vendor/` (about 10–11 MB for OpenCV.js, plus 6.4 MB of models):
    ```sh
-   sh scripts/fetch-opencv.sh
+   sh scripts/fetch-opencv.sh && sh scripts/fetch-models.sh
    ```
 2. Start a server from the repo root. Either of these works:
    ```sh
@@ -102,4 +125,10 @@ Open DevTools with **F12**, **Ctrl+Shift+I** (Windows/Linux) or **Cmd+Option+I**
 More detail: [`docs/05-troubleshooting-hangs.md`](docs/05-troubleshooting-hangs.md). Sources: [Chrome DevTools: IndexedDB](https://developer.chrome.com/docs/devtools/storage/indexeddb), [Application panel](https://developer.chrome.com/docs/devtools/application).
 
 ## Privacy
-Images are processed and stored only in your browser (IndexedDB on this device). The site makes no requests to other origins: OpenCV.js is served from the site itself. Browsers may clear stored data under storage pressure, and Safari may clear it after 7 days without a visit, so use **Export Gallery** to keep copies.
+Images and videos are processed and stored only in your browser (IndexedDB on this device). The site makes no requests to other origins: OpenCV.js and the face and person models are served from the site itself, and faces are found on the device with nothing saved. A recipe link carries only filter settings, never a photo. Browsers may clear stored data under storage pressure, and Safari may clear it after 7 days without a visit, so use **Export Gallery** to keep copies.
+
+## Credits and licences
+- **OpenCV / OpenCV.js 4.13.0**: Apache License 2.0. <https://opencv.org>
+- **YuNet** face detector (`face_detection_yunet_2023mar.onnx`, OpenCV Zoo): MIT License.
+- **PP-HumanSeg** person segmentation (`human_segmentation_pphumanseg_2023mar.onnx`, OpenCV Zoo, from PaddleSeg): Apache License 2.0.
+- Both models come from [OpenCV Zoo](https://github.com/opencv/opencv_zoo), pinned by SHA-256. The deployed site serves their full licence texts at `/vendor/LICENSES-models.txt` (written by `scripts/fetch-models.sh`).

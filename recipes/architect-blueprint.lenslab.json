@@ -1,0 +1,16 @@
+{
+  "app": "lenslab",
+  "v": 1,
+  "name": "Architect blueprint",
+  "created": "2026-12-13T12:00:00.000Z",
+  "layers": [
+    {
+      "style": "blueprint",
+      "params": {
+        "detail": 65,
+        "contrast": 40
+      },
+      "strength": 100
+    }
+  ]
+}
