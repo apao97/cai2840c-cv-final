@@ -2,7 +2,8 @@
 // Proves: every style returns an RGBA ImageData of the right size, deletes every OpenCV object
 // (also when a cv call throws), uses odd kernels / single-channel inputs, maps sliders
 // monotonically in the "more of the label" direction, and is deterministic.
-// Wave F: 15 styles (docs/handoffs/F-contract.md §1). The mock does simple real pixel maths,
+// Wave F: 15 styles (docs/handoffs/F-contract.md §1); Wave H adds the Draft group (H-contract §1a) → 19.
+// The mock does simple real pixel maths,
 // so direction checks here are about the JS colour work + call parameters, NOT real OpenCV looks.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -19,8 +20,9 @@ const { STYLES, STYLE_MAPPING } = globalThis;
 const SKETCH = ['pencil', 'ink', 'charcoal'];
 const Y2K = ['digicam', 'flash', 'webcam', 'glow', 'glitch', 'crossprocess'];
 const RETRO = ['polaroid', 'sepia', 'vhs', 'pixel', 'halftone', 'noir'];
+const DRAFT = ['blueprint', 'linework', 'crosshatch', 'stipple'];
 const NEW = [...Y2K, ...RETRO];
-const ALL = [...SKETCH, ...NEW];
+const ALL = [...SKETCH, ...NEW, ...DRAFT];
 
 /** Small synthetic "photo": colour gradients + a hard-edged block + a checker band. */
 function photo(w = 64, h = 48) {
@@ -72,7 +74,7 @@ function diff(a, b) {
 }
 
 // ---------- contract ----------
-test('contract: self.STYLES has exactly the 15 catalog ids (F-contract §1), all functions', () => {
+test('contract: self.STYLES has exactly the 19 catalog ids (F §1 + H §1a), all functions', () => {
   assert.deepEqual(Object.keys(STYLES).sort(), [...ALL].sort());
   for (const fn of Object.values(STYLES)) assert.equal(typeof fn, 'function');
 });
@@ -80,7 +82,9 @@ test('contract: self.STYLES has exactly the 15 catalog ids (F-contract §1), all
 test('contract: styles.js ids match src/style-catalog.js ids exactly', async () => {
   const cat = await import('../../src/style-catalog.js');
   assert.deepEqual(cat.STYLES.map((s) => s.id).sort(), Object.keys(STYLES).sort());
-  assert.deepEqual(cat.GROUPS.map((g) => g.id), ['sketch', 'y2k', 'retro']);
+  assert.deepEqual(cat.GROUPS.map((g) => g.id), ['sketch', 'y2k', 'retro', 'draft']);
+  assert.deepEqual(cat.stylesInGroup('draft').map((s) => s.id), DRAFT);
+  for (const id of DRAFT) assert.equal(cat.getStyle(id).noun, 'drawing', id);
   assert.deepEqual(cat.stylesInGroup('sketch').map((s) => s.id), SKETCH);
   assert.deepEqual(cat.stylesInGroup('y2k').map((s) => s.id), Y2K);
   assert.deepEqual(cat.stylesInGroup('retro').map((s) => s.id), RETRO);
@@ -190,7 +194,7 @@ test('missing or junk params fall back to 50/50 for every style', () => {
 });
 
 // ---------- determinism ----------
-test('determinism: same input + params → byte-identical output, all 15 styles (no Math.random)', () => {
+test('determinism: same input + params → byte-identical output, all 19 styles (no Math.random)', () => {
   const realRandom = Math.random;
   Math.random = () => { throw new Error('Math.random used'); };
   try {

@@ -33,7 +33,7 @@ After the pipeline, `edges` shows a Canny edge map of the final image in cyan on
 - `scripts/fetch-models.sh` (called from the Netlify build command) downloads at build time into `vendor/models/`:
   - `face_detection_yunet_2023mar.onnx` (232,589 B, MIT): `https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx`
   - `human_segmentation_pphumanseg_2023mar.onnx` (6,163,938 B, Apache-2.0): `https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/human_segmentation_pphumanseg/human_segmentation_pphumanseg_2023mar.onnx`
-  - Verify size and SHA-256 (record the hashes in the script), fail the build on mismatch, and include the licence texts in `vendor/models/LICENSES.txt`.
+  - Verify size and SHA-256 (record the hashes in the script), fail the build on mismatch, and include the licence texts in `vendor/LICENSES-models.txt` (moved out of `vendor/models/` so no two `_headers` rules set Content-Type on it; H-D12).
 - `_headers`: `/vendor/models/*` immutable caching, `Content-Type: application/octet-stream`.
 - `src/fx/models.js` (webassembly-expert): `self.FX.models.load(name) → Promise<path>`. It does `fetch('/vendor/models/…')`, caches in Cache Storage `lenslab-models-v1`, `cv.FS_createDataFile`, loads once per worker and reports progress via a `{type:'progress', model, loaded, total}` message. The engine re-emits it as an `engine` `progress` event. Load failure is non-fatal: the feature turns itself off with a message.
 
@@ -99,3 +99,4 @@ After the pipeline, `edges` shows a Canny edge map of the final image in cyan on
 - H-D9: `--switch-on` accepted for switches (contrast reasons), distinct from `--accent`.
 - H-D10: Polaroid on the Person side shows the tag "Background only" (Wren to confirm wording in copy table).
 - H-D11: Shutter + Ghost trail: the worker returns the frozen trail separately as `extras.trail` (RGBA, same size as the captured frame) for the shutter render only. The Studio keeps it in memory for that photo, so the trail can be switched off/on and its Strength adjusted (Kind and Trail length locked, "Set in Live"). It is **not** stored in IndexedDB: Edit Again on such an item shows `trails.cantRecreate` with the trail switch off and disabled. The saved image includes the trail as it was when saved.
+- H-D12: Model licences are served at `/vendor/LICENSES-models.txt` (outside the `/vendor/models/*` octet-stream rule), so Netlify's default `.txt` type applies and no overlapping `Content-Type` rules exist. README and final report credit YuNet (MIT) and PP-HumanSeg (Apache-2.0) and link this file.

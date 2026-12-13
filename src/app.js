@@ -17,6 +17,12 @@ import {
 } from './recorder.js';
 import { createZip, safeName } from './zip.js';
 import { GROUPS, DEFAULT_STYLE, getStyle, stylesInGroup, UNKNOWN_STYLE_NAME } from './style-catalog.js';
+import {
+  buildScene, readScene, migrateScene, migrateStyleParams, emptyStyleParams, defaultLab, isPlainScene,
+  withoutView, cleanParams, GRAIN_STYLES,
+} from './scene.js';
+import { createWipe } from './ui/wipe.js';
+import { createLabPanel, XRAY_LABELS } from './ui/lab-panel.js';
 
 // ---------- constants & copy ----------
 const DEBUG = new URLSearchParams(location.search).get('debug') === '1';
@@ -75,6 +81,12 @@ const COPY = {
   liveTimeout: ENGINE_MSG.liveTimeout,
   liveFail: ENGINE_MSG.liveFail,
   liveStopped: 'Live preview stopped. Try fewer filters, then tap Resume.',
+  // Lab / Compare (flows.md §7, docs/handoffs/H-wren.md)
+  xrayShutter: 'Photo taken without X-ray.',
+  xrayBadge: (view) => `X-ray: ${view}`,
+  xrayNotRecorded: '(not recorded)',
+  xrayClose: 'Turn off X-ray',
+  compareRecNote: 'Videos record the result only.',
   // video (§2.12, §4.5)
   locked: 'Not available while recording',
   recStarted: 'Recording started.',
@@ -113,7 +125,10 @@ const el = {
   engineStatus: $('engine-status'), engineProgress: $('engine-progress'), engineActions: $('engine-actions'),
   reload: $('reload-page'), engineRepair: $('engine-open-repair'),
   studio: $('studio'), stage: $('stage'), canvas: $('preview-canvas'), chip: $('updating-chip'), stageInfo: $('stage-info'),
-  controls: $('controls'),
+  controls: $('controls'), stageBadges: $('stage-badges'),
+  labSection: $('lab-section'), labSheet: $('lab-sheet'), studioLab: $('studio-lab'), liveLab: $('live-lab'),
+  liveCompare: $('live-compare'), liveBadges: $('live-badges'),
+  detailMedia: $('detail-media'), detailCanvas: $('detail-canvas'),
   // movable blocks (Studio ⇄ Live)
   layerSlot: $('layer-slot'), layerBar: $('layer-bar'), layerTray: $('layer-tray'), layerAdd: $('layer-add'),
   pickerBlock: $('picker-block'), layerControls: $('layer-controls'), layerControlsLegend: $('layer-controls-legend'),
@@ -158,6 +173,7 @@ const anchors = {
   layerBar: el.layerBar.parentNode.insertBefore(document.createComment('layer-bar'), el.layerBar),
   pickerBlock: el.pickerBlock.parentNode.insertBefore(document.createComment('picker-block'), el.pickerBlock),
   layerControls: el.layerControls.parentNode.insertBefore(document.createComment('layer-controls'), el.layerControls),
+  labSection: el.labSection.parentNode.insertBefore(document.createComment('lab-section'), el.labSection),
 };
 
 // ---------- state ----------
@@ -173,7 +189,8 @@ const state = {
   selected: 0,
   shownGroup: 'sketch',   // group whose chips are shown (flows.md §2.4: the group switch only shows chips)
   addGroup: 'sketch',
-  styleParams: {},        // style id -> {detail, contrast, mode?}; missing = 50 / 50 + first mode
+  styleParams: emptyStyleParams(),   // per side (H-D4): {background:{id:{detail,contrast,mode?}}, person:{…}}
+  lab: defaultLab(),                 // Lab feature blocks + X-ray view (src/scene.js)
   saving: false,
   settings: {},
   gallery: { items: [], before: null, done: false, loaded: false, urls: new Set() },
@@ -189,9 +206,12 @@ const state = {
     mic: null, micPending: false, micToken: 0,
     recorder: null, recInterval: null, recWarned: false, recStopping: false, recThumb: null,
     pendingExit: false, reviewDeferred: null,
+    frameIndex: 0, sessionId: '', sessionCount: 0,       // Wave H: living grain phase + worker session
+    resultCanvas: null, lastInput: null, lastResult: null, hasFinalExtra: false,
   },
   review: null,                // {clip, url, posterUrl, title, ext, downloaded, saved, reason}
 };
+let labPanel = null;            // src/ui/lab-panel.js, created before init()
 // Wave F code and tests read state.style: it is the selected filter's style.
 Object.defineProperty(state, 'style', { enumerable: true, get: () => state.stack[state.selected].style });
 
@@ -326,11 +346,12 @@ el.engineRepair.addEventListener('click', () => openRepair());
 
 /**
  * Load a photo into the Studio. Options:
- *   layers  — Edit Again: restore this stack (params written into the style slots)
+ *   scene   — Edit Again: restore this Scene (src/scene.js; older items = {layers})
+ *   frameIndex — Live shutter: the captured frame's living-grain phase (H-contract §1b)
  *   stamp   — saved Digicam stampText to reuse
  *   focus   — 'chip' (default), 'topPill', or 'save' (after the Live shutter)
  */
-async function openPhoto(input, { layers, stamp, focus = 'chip' } = {}) {
+async function openPhoto(input, { scene, stamp, frameIndex = 0, focus = 'chip' } = {}) {
   el.engineStatus.textContent = COPY.preparing;
   // Digicam stamp date (F decision): file.lastModified for uploads, capture time for camera frames;
   // Edit Again reuses the stamp saved with the item.
@@ -339,7 +360,8 @@ async function openPhoto(input, { layers, stamp, focus = 'chip' } = {}) {
   try {
     const photo = await loadPhoto(input);
     photo.stampText = (typeof stamp === 'string' && stamp) || stampText(takenAt);
-    return setPhoto(photo, { layers, focus });
+    photo.frameIndex = frameIndex;
+    return setPhoto(photo, { scene, focus });
   } catch (err) {
     console.error(err);
     toast(err.name === 'DecodeError' ? err.message : "That file isn't a photo we can open. Try a JPEG or PNG.", { error: true });
@@ -349,10 +371,11 @@ async function openPhoto(input, { layers, stamp, focus = 'chip' } = {}) {
   }
 }
 
-function setPhoto(photo, { layers, focus = 'chip' } = {}) {
+function setPhoto(photo, { scene, focus = 'chip' } = {}) {
   state.photo = photo;
   state.sketchPreview = null;
-  if (layers) { restoreStack(layers); persistPrefs(); }
+  if (scene) { restoreScene(scene); persistPrefs(); }
+  if (labPanel) labPanel.render();
   el.canvas.width = photo.preview.width;
   el.canvas.height = photo.preview.height;
   el.canvas.getContext('2d').putImageData(photo.preview, 0, 0);
@@ -399,16 +422,12 @@ function stampText(date) {
   return `'${two(d.getFullYear() % 100)} ${two(d.getMonth() + 1)} ${two(d.getDate())}`;
 }
 
-/** The style's remembered values (created with defaults on first use). */
+/** The style's remembered values on the background side (H-D4), created with defaults on first use. */
 function slot(id) {
   const s = styleOf(id);
-  let p = state.styleParams[s.id];
-  if (!p) {
-    p = { detail: 50, contrast: 50 };
-    if (s.modes) p.mode = s.modes[0].value;
-    state.styleParams[s.id] = p;
-  }
-  return p;
+  const side = state.styleParams.background;
+  if (!side[s.id]) side[s.id] = cleanParams(s.id, null);
+  return side[s.id];
 }
 
 /** Merge (validated) values into a style's slot. */
@@ -421,51 +440,53 @@ function writeSlot(id, values) {
   if (s.modes && s.modes.some((m) => m.value === values.mode)) p.mode = values.mode;
 }
 
-/** Params sent to the worker for one style. `stamp` = Digicam date text for this image. */
-function paramsFor(id, stamp) {
-  const s = styleOf(id);
-  const p = slot(s.id);
-  const out = { detail: p.detail, contrast: p.contrast };
-  if (s.modes) out.mode = p.mode;
-  if (s.id === 'digicam' && out.mode === 'stamp') out.stampText = stamp || stampText(new Date());
-  return out;
+/**
+ * The Scene for the current look (src/scene.js). `stamp` = Digicam date text for this image.
+ * Pass {view:'final'} for anything that is saved, shared or recorded (X-ray is never stored).
+ */
+function currentScene(stamp, { view } = {}) {
+  const scene = buildScene({ stack: state.stack, person: [], styleParams: state.styleParams, lab: state.lab },
+    { stamp: stamp || stampText(new Date()) });
+  if (view) scene.view = view;
+  return scene;
 }
-
 /** The stack as the worker wants it: [{style, params, strength}] bottom → top. */
-function layersFor(stamp) {
-  return state.stack.map((l) => ({ style: l.style, params: paramsFor(l.style, stamp), strength: l.strength }));
-}
+function layersFor(stamp) { return currentScene(stamp).layers; }
 const photoStamp = () => (state.photo && state.photo.stampText) || '';
+const photoFrame = () => (state.photo && state.photo.frameIndex) || 0;
 
-/** Keep the stack valid: known styles, no duplicates, ≤ 3, Polaroid on top, ≥ 1. */
+/** Keep the stack valid: known styles, no duplicates, ≤ 3, Polaroid on top, ≥ 1 (src/scene.js). */
 function normalizeStack(stack) {
-  const seen = new Set();
-  let out = [];
-  for (const l of Array.isArray(stack) ? stack : []) {
-    if (!l || !getStyle(l.style) || seen.has(l.style)) continue;
-    seen.add(l.style);
-    out.push({ style: l.style, strength: l.strength == null ? 100 : clamp100(l.strength) });
-  }
-  out = out.slice(-MAX_LAYERS);
-  const p = out.findIndex((l) => l.style === 'polaroid');
-  if (p >= 0 && p !== out.length - 1) out.push(out.splice(p, 1)[0]);
-  return out.length ? out : [{ style: DEFAULT_STYLE, strength: 100 }];
+  return migrateScene({ layers: stack }).layers.map((l) => ({ style: l.style, strength: l.strength }));
 }
 
-/** Edit Again / settings: [{style, params?, strength?}] → stack + slots, top filter selected. */
-function restoreStack(layers) {
-  for (const l of layers || []) if (l && l.params) writeSlot(l.style, l.params);
-  state.stack = normalizeStack(layers);
+/**
+ * Edit Again / settings / recipes: Scene (or older {layers}) → stack, slots and Lab blocks; top filter
+ * selected. X-ray is always off afterwards (flows §7.6).
+ */
+function restoreScene(sceneInput) {
+  const look = readScene(sceneInput, state.styleParams);
+  state.stack = look.stack;
+  state.styleParams = look.styleParams;
+  state.lab = { ...defaultLab(), ...look.lab, split: { ...defaultLab().split, ...look.lab.split }, view: 'final' };
   state.selected = state.stack.length - 1;
   state.shownGroup = styleOf(sel().style).group;
   renderFilters();
+  if (labPanel) labPanel.render();
 }
+const restoreStack = (layers) => restoreScene({ layers });
 
-/** Noun for a set of layers (G-wren decision): "sketch" only if every filter is a Sketch style. */
+/**
+ * Noun (flows §7.13): all Sketch → "sketch"; Sketch/Draft with any Draft → "drawing"; else "photo";
+ * videos → "video".
+ */
 function nounFor(layers, mediaType = 'image') {
   if (mediaType === 'video') return 'video';
   if (layers.some((l) => !getStyle(l.style))) return 'item';
-  return layers.every((l) => getStyle(l.style).group === 'sketch') ? 'sketch' : 'photo';
+  const groups = layers.map((l) => getStyle(l.style).group);
+  if (groups.every((g) => g === 'sketch')) return 'sketch';
+  if (groups.every((g) => g === 'sketch' || g === 'draft')) return 'drawing';
+  return 'photo';
 }
 /** "VHS + Glow photo"; unknown styles → "Saved image". */
 function nameFor(layers, mediaType = 'image') {
@@ -481,9 +502,66 @@ function renderFilters() {
   renderChips(el.stylePicker, state.shownGroup);
   syncGroupRadios();
   applyControls();
+  syncStageState();
+}
+
+/** Stage classes, labels and badges that follow the look (both Studio and Live). */
+function syncStageState() {
   const noun = nounFor(state.stack);
-  el.stage.classList.toggle('stage--photo', noun !== 'sketch');
-  el.canvas.setAttribute('aria-label', `${nameFor(state.stack)} preview`);
+  el.stage.classList.toggle('stage--photo', noun === 'photo');      // sketches and Draft drawings keep paper
+  const xray = state.lab.view !== 'final';
+  el.stage.classList.toggle('is-xray', xray);
+  el.liveStage.classList.toggle('is-xray', xray);
+  el.canvas.setAttribute('aria-label', `${nameFor(state.stack)} preview${xray ? `, X-ray ${XRAY_LABELS[state.lab.view]}` : ''}`);
+  renderBadges();
+  if (labPanel) labPanel.render();                          // grain notes depend on the filters
+}
+
+/**
+ * Stage badges (flows §7.16, visual-spec H.4/H.17): ≤ 2, DOM order = priority (X-ray > … > recording
+ * note). The container is not aria-hidden; plain badges are; the X-ray badge has a real ✕ button.
+ */
+function renderBadges() {
+  const xray = state.lab.view !== 'final';
+  const recording = !!state.live.recorder;
+  for (const [box, inLive] of [[el.stageBadges, false], [el.liveBadges, true]]) {
+    const badges = [];
+    if (xray) {
+      const b = document.createElement('div');
+      b.className = 'stage-badge stage-badge--xray';
+      const t = document.createElement('span');
+      t.append('X-ray: ');
+      const v = document.createElement('span');
+      v.className = 'stage-badge__view';
+      v.textContent = XRAY_LABELS[state.lab.view];
+      t.append(v);
+      if (inLive && recording) {
+        const m = document.createElement('span');
+        m.className = 'stage-badge__muted';
+        m.textContent = ` ${COPY.xrayNotRecorded}`;
+        t.append(m);
+      }
+      const x = document.createElement('button');
+      x.type = 'button';
+      x.className = 'stage-badge__close';
+      x.setAttribute('aria-label', COPY.xrayClose);
+      const ic = document.createElement('span');
+      ic.className = 'icon-close';
+      ic.setAttribute('aria-hidden', 'true');
+      x.append(ic);
+      x.addEventListener('click', () => labPanel.setXray('final'));
+      b.append(t, x);
+      badges.push(b);
+    }
+    if (inLive && recording && liveWipe && liveWipe.open) {
+      const n = document.createElement('div');
+      n.className = 'stage-badge';
+      n.setAttribute('aria-hidden', 'true');
+      n.textContent = COPY.compareRecNote;
+      badges.push(n);
+    }
+    box.replaceChildren(...badges.slice(0, 2));
+  }
 }
 
 function syncGroupRadios() {
@@ -523,16 +601,21 @@ function pillFor(i, n, inLive) {
   if (selected) b.setAttribute('aria-current', 'true');
   // Accessible name comes from the content so it contains the visible text (WCAG 2.5.3):
   // "VHS, filter 1 of 2, strength 70 %" (flows.md pill.select; screen readers say "70 percent").
+  // Accessible name from ONE hidden span: "Glow, filter 2 of 2, strength 70 %". The visible name and
+  // strength are aria-hidden. Several grid items (blockified) made Chrome join them with a space:
+  // "Glow , filter …" (BUG G-03). Name-from-content keeps the visible words in the name (WCAG 2.5.3).
   const name = document.createElement('span');
   name.className = 'layer-pill__name';
+  name.setAttribute('aria-hidden', 'true');
   name.textContent = label;
-  const pos = document.createElement('span');
-  pos.className = 'visually-hidden layer-pill__pos';
-  pos.textContent = `, filter ${i + 1} of ${n}, strength `;
   const str = document.createElement('span');
   str.className = 'layer-pill__strength';
+  str.setAttribute('aria-hidden', 'true');
   str.textContent = `${l.strength} %`;
-  b.append(name, pos, str);
+  const said = document.createElement('span');
+  said.className = 'visually-hidden layer-pill__said';
+  said.textContent = `${label}, filter ${i + 1} of ${n}, strength ${l.strength} %`;
+  b.append(name, str, said);
   const actions = document.createElement('div');
   actions.className = 'layer-pill__actions';
   actions.hidden = !selected;                                     // actions only on the selected pill (G-D5)
@@ -878,6 +961,8 @@ function updatePillStrength() {
   const li = el.layerTray.querySelector(`li[data-index="${i}"]`);
   if (!li) return;
   li.querySelector('.layer-pill__strength').textContent = `${l.strength} %`;
+  li.querySelector('.layer-pill__said').textContent =
+    `${labelOf(l.style)}, filter ${i + 1} of ${state.stack.length}, strength ${l.strength} %`;
 }
 function onSliderInput() {
   syncSliders();
@@ -918,7 +1003,8 @@ function persistPrefs() {
   prefsTimer = setTimeout(() => {
     db.setSetting('stack', state.stack.map((l) => ({ style: l.style, strength: l.strength }))).catch(() => {});
     db.setSetting('style', sel().style).catch(() => {});                 // Wave F key, kept for older code
-    db.setSetting('styleParams', JSON.parse(JSON.stringify(state.styleParams))).catch(() => {});
+    db.setSetting('styleParams', JSON.parse(JSON.stringify(state.styleParams))).catch(() => {});   // per side (H-D4)
+    db.setSetting('scene', withoutView(currentScene(''))).catch(() => {});                          // Wave H: the look
   }, 600);
 }
 
@@ -926,9 +1012,13 @@ function persistPrefs() {
 function restorePrefs(settings) {
   const sp = settings.styleParams;
   if (sp && typeof sp === 'object') {
-    for (const [id, v] of Object.entries(sp)) writeSlot(id, v);
+    state.styleParams = migrateStyleParams(sp);                // flat Wave F/G shape → background side
   } else if (settings.lastParams && getStyle(settings.lastStyle)) {
     writeSlot(settings.lastStyle, settings.lastParams);
+  }
+  if (settings.scene && typeof settings.scene === 'object') {
+    const look = readScene(settings.scene, state.styleParams);
+    state.lab = { ...defaultLab(), ...look.lab, split: { ...defaultLab().split, ...look.lab.split }, view: 'final' };
   }
   if (Array.isArray(settings.stack) && settings.stack.length) {
     state.stack = normalizeStack(settings.stack);
@@ -986,12 +1076,22 @@ el.addPicker.addEventListener('keydown', (e) => {
 });
 
 // ---------- preview rendering (Studio) ----------
-/** One filter at 100 % uses the Wave F render path (same output); stacks use renderStack. */
-function runRender(layers, imageData, opts) {
-  if (layers.length === 1 && layers[0].strength === 100) {
-    return engine.render(layers[0].style, layers[0].params, imageData, opts);
+/**
+ * Render a Scene; resolves {imageData, extras}. With every Lab feature off and view 'final' the
+ * Scene is just its stack, so the Wave F/G paths are used (identical output, contract §0: defaults
+ * never change output). Anything else goes through engine.renderScene (H-contract §0).
+ * opts: engine options plus {sessionId, frameIndex} for renderScene.
+ */
+async function runRender(scene, imageData, opts = {}) {
+  const layers = scene.layers;
+  if (isPlainScene(scene) || typeof engine.renderScene !== 'function') {
+    const imageOut = !opts.live && layers.length === 1 && layers[0].strength === 100
+      ? await engine.render(layers[0].style, layers[0].params, imageData, opts)
+      : await engine.renderStack(layers, imageData, opts);
+    return { imageData: imageOut, extras: null };
   }
-  return engine.renderStack(layers, imageData, opts);
+  const out = await engine.renderScene(scene, imageData, opts);
+  return { imageData: out.imageData, extras: out.extras || null };
 }
 
 let renderGen = 0;
@@ -1003,10 +1103,10 @@ async function renderPreview() {
   clearTimeout(chipTimer);
   chipTimer = setTimeout(() => { if (gen === renderGen) el.chip.hidden = false; }, CHIP_DELAY_MS);
   try {
-    const out = await runRender(layersFor(photoStamp()), state.photo.preview);
+    const { imageData: out } = await runRender(currentScene(photoStamp()), state.photo.preview, { frameIndex: photoFrame() });
     if (gen !== renderGen) return;
     state.sketchPreview = out;
-    if (!state.comparing) drawPreview(out);
+    drawPreview(out);
     const now = Date.now();
     // "Preview updated" at most once per 2 s, never within 1 s of another announcement (flows.md §5).
     if (now - lastUpdateAnnounce > 2000 && now - lastAnnounceAt > 1000) {
@@ -1029,41 +1129,28 @@ function renderErrorText(err) {
   return COPY.renderFail;
 }
 
+/** Studio display: the result, or the Compare split of photo | result (src/ui/wipe.js). */
 function drawPreview(imageData) {
-  if (el.canvas.width !== imageData.width || el.canvas.height !== imageData.height) {
-    el.canvas.width = imageData.width;
-    el.canvas.height = imageData.height;
-  }
-  el.canvas.getContext('2d').putImageData(imageData, 0, 0);
+  studioWipe.compose(imageData || state.sketchPreview, state.photo && state.photo.preview);
 }
 
-// Hold to Compare (pointer + keyboard)
-function bindHold(button, onDown, onUp) {
-  let held = false;
-  const down = (e) => { if (held) return; held = true; button.setAttribute('aria-pressed', 'true'); onDown(e); };
-  const up = () => { if (!held) return; held = false; button.setAttribute('aria-pressed', 'false'); onUp(); };
-  button.addEventListener('pointerdown', (e) => { e.preventDefault(); button.setPointerCapture && button.setPointerCapture(e.pointerId); down(e); });
-  button.addEventListener('pointerup', up);
-  button.addEventListener('pointercancel', up);
-  button.addEventListener('lostpointercapture', up);
-  button.addEventListener('keydown', (e) => { if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) { e.preventDefault(); down(e); } });
-  button.addEventListener('keyup', (e) => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); up(); } });
-  button.addEventListener('blur', up);
-  button.addEventListener('click', (e) => e.preventDefault());
+// ---------- Compare (split-wipe, H-D2: replaces Hold to Compare) ----------
+const studioWipe = createWipe({
+  stage: el.stage, canvas: el.canvas,
+  redraw: () => { if (state.sketchPreview) drawPreview(); },
+  onClose: () => setCompare(el.compare, studioWipe, false),
+});
+/** Toggle a Compare button + its wipe; closing returns focus to the button (flows §7.5). */
+function setCompare(button, wipe, on) {
+  button.setAttribute('aria-pressed', on ? 'true' : 'false');
+  if (on) wipe.show();
+  else { wipe.hide(); button.focus({ preventScroll: true }); }
+  renderBadges();
 }
-/** Compare: show the original centred inside the current stage size so nothing jumps (Polaroid is larger). */
-function drawOriginalCentred() {
-  const src = state.photo.preview;
-  const out = state.sketchPreview;
-  if (!out || (out.width === src.width && out.height === src.height)) { drawPreview(src); return; }
-  const ctx = el.canvas.getContext('2d');
-  ctx.clearRect(0, 0, el.canvas.width, el.canvas.height);
-  ctx.putImageData(src, Math.max(0, Math.round((el.canvas.width - src.width) / 2)),
-    Math.max(0, Math.round((el.canvas.height - src.height) / 2)));
-}
-bindHold(el.compare,
-  () => { if (!state.photo) return; state.comparing = true; drawOriginalCentred(); },
-  () => { state.comparing = false; if (state.sketchPreview) drawPreview(state.sketchPreview); });
+el.compare.addEventListener('click', () => {
+  if (!state.photo) return;
+  setCompare(el.compare, studioWipe, !studioWipe.open);
+});
 
 // ---------- save (photo) ----------
 el.save.addEventListener('click', saveCurrent);
@@ -1072,13 +1159,16 @@ async function saveCurrent() {
   state.saving = true;
   el.save.disabled = true;
   el.save.textContent = 'Saving…';
-  const layers = layersFor(photoStamp());               // the filters captured when Save was pressed
+  // The look captured when Save was pressed; saved output is always 'final' (X-ray never saved).
+  const scene = currentScene(photoStamp(), { view: 'final' });
+  const layers = scene.layers;
   const noun = nounFor(layers);
   try {
     const p = state.photo;
     // Full-size render (≤ 2048 px), not superseded by slider previews.
     const full = canvasImageData(p.fullCanvas);
-    const out = await runRender(layers, full, { supersede: false, transfer: true, timeoutMs: SAVE_TIMEOUT_MS });
+    const { imageData: out } = await runRender(scene, full,
+      { supersede: false, transfer: true, timeoutMs: SAVE_TIMEOUT_MS, frameIndex: photoFrame() });
     const sketchCanvas = imageDataToCanvas(out);
     // Create every Blob BEFORE the IndexedDB transaction (skill indexeddb-transactions-blobs).
     const [original, sketch, thumb] = await Promise.all([
@@ -1088,7 +1178,7 @@ async function saveCurrent() {
     ]);
     const top = layers[layers.length - 1];
     await db.saveSketch({
-      original, sketch, thumb, style: top.style, params: top.params, layers,
+      original, sketch, thumb, style: top.style, params: top.params, layers, scene: withoutView(scene),
       title: defaultTitleFor(layers, 'image', Date.now()),
       width: sketchCanvas.width, height: sketchCanvas.height,
       opencvVersion: engine.version || '4.13.0',
@@ -1142,21 +1232,30 @@ function openLive(trigger) {
   L.failTimes = []; L.failMsg = ''; L.transient = ''; L.stopped = false;
   L.slow = false; L.slowCount = 0; L.fastCount = 0; L.slowAnnounced = false; L.edge = LIVE_EDGE;
   L.pendingExit = false;
-  // One shared set of filters: move the tray, picker and controls into Live (DOM order = tab order).
+  newLiveSession();
+  if (!L.resultCanvas) L.resultCanvas = makeCanvas(1, 1);  // recorded canvas: never shows Compare or X-ray
+  L.lastInput = null;
+  L.lastResult = null;
+  // One shared set of filters: move the tray, picker, controls and Lab into Live (DOM order = tab order).
   el.live.insertBefore(el.layerBar, el.liveSheet);
-  el.liveSheet.insertBefore(el.pickerBlock, el.liveAdjust);
+  el.liveSheet.prepend(el.pickerBlock);
   el.liveAdjustPanel.append(el.layerControls);
+  el.liveSheet.append(el.labSection);                   // wide Live: Lab section in the right column (H-D8)
   el.styleHint.hidden = true;                           // hint line hidden in Live (radio descriptions remain)
   // Capture: Photo every time; Sound off every time (flows.md §2.12).
-  L.videoSupported = recordingSupported(el.liveCanvas);
+  L.videoSupported = recordingSupported(L.resultCanvas);
   el.captureMode.hidden = !L.videoSupported;
   el.captureUnsupported.hidden = L.videoSupported;
   el.capturePhoto.checked = true;
   setCaptureMode('photo');
   setSoundUi(false);
   applyAdjustLayout();
+  el.liveCompare.setAttribute('aria-pressed', 'false');
+  liveWipe.hide();
   el.live.hidden = false;
   setInertOutside(true);
+  labPanel.place();
+  labPanel.render();
   renderFilters();
   engine.resetLiveStats();
   clearInterval(L.statsTimer);
@@ -1180,14 +1279,21 @@ function closeLive({ restoreFocus = true, silent = false } = {}) {
   stopMic();
   clearInterval(L.statsTimer);
   engine.resetLiveStats();
+  engine.resetSession && engine.resetSession(L.sessionId);
+  liveWipe.hide();
+  el.liveCompare.setAttribute('aria-pressed', 'false');
+  labPanel.closeSheet();
   if (el.addDialog.open) el.addDialog.close();
   anchors.layerBar.before(el.layerBar);
   anchors.pickerBlock.before(el.pickerBlock);
   anchors.layerControls.before(el.layerControls);
+  anchors.labSection.before(el.labSection);
   el.styleHint.hidden = false;
   el.live.hidden = true;
   setInertOutside(false);
   hideLiveMessage();
+  labPanel.place();
+  labPanel.render();
   renderFilters();
   if (state.photo) renderPreview();                      // filters may have changed in Live
   if (!silent) announce(COPY.cameraOff);
@@ -1197,7 +1303,8 @@ function closeLive({ restoreFocus = true, silent = false } = {}) {
 el.liveExit.addEventListener('click', () => closeLive());
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape' || !L.open) return;
-  if (el.addDialog.open || el.reviewDialog.open) return;   // Esc closes the sheet first
+  if (el.addDialog.open || el.reviewDialog.open || el.labSheet.open) return;   // Esc closes the sheet first
+  if (document.activeElement === liveWipe.handle) return;  // Esc on the Compare handle closes Compare
   e.preventDefault();
   closeLive();
 });
@@ -1284,6 +1391,7 @@ document.addEventListener('visibilitychange', () => {
 el.liveFlip.addEventListener('click', () => {
   if (L.recorder || el.liveFlip.getAttribute('aria-disabled') === 'true') return;
   L.facing = L.facing === 'user' ? 'environment' : 'user';
+  newLiveSession();                                     // per-session worker state restarts on flip
   startLiveCamera({ switching: true });                 // the last frame stays on the canvas meanwhile
 });
 
@@ -1326,15 +1434,31 @@ function liveTick() {
   if (!L.busy && state.engineReady && !document.hidden) sendLiveFrame();
   requestAnimationFrame(liveTick);
 }
+/** New worker session (H-contract §0): per Live session and per camera flip; the old one is reset. */
+function newLiveSession() {
+  if (L.sessionId && engine.resetSession) engine.resetSession(L.sessionId);
+  L.sessionCount += 1;
+  L.sessionId = `live-${Date.now().toString(36)}-${L.sessionCount}`;
+  L.frameIndex = 0;
+}
+
 async function sendLiveFrame() {
   const frame = grabFrame(el.liveVideo, L.frameCanvas, L.edge);
   if (!frame) return;
   L.busy = true;
   const token = L.token;
+  const scene = currentScene(L.stamp);
+  // Recordings never show X-ray. Without extras.final from the worker, record the final picture.
+  if (L.recorder && scene.view !== 'final' && !L.hasFinalExtra) scene.view = 'final';
+  const keepInput = liveWipe.open;                       // Compare needs the input frame afterwards
+  L.frameIndex += 1;
   try {
-    const out = await engine.renderStack(layersFor(L.stamp), frame, { live: true, transfer: true });
+    const { imageData: out, extras } = await runRender(scene, frame,
+      { live: true, transfer: !keepInput, sessionId: L.sessionId, frameIndex: L.frameIndex });
     if (!L.open || token !== L.token) return;
-    drawLive(out);
+    if (extras && extras.final) L.hasFinalExtra = true;
+    L.lastInput = keepInput ? frame : null;
+    drawLive(out, scene.view === 'final' ? out : (extras && extras.final) || null);
     onLiveFrameOk();
   } catch (err) {
     if (err.name === 'StaleRenderError' || err.name === 'EngineResetError') return;
@@ -1343,11 +1467,19 @@ async function sendLiveFrame() {
     L.busy = false;
   }
 }
-function drawLive(img) {
-  const c = el.liveCanvas;
-  // Never resize while recording: the captured stream would change size mid-clip.
-  if ((c.width !== img.width || c.height !== img.height) && !L.recorder) { c.width = img.width; c.height = img.height; }
-  c.getContext('2d').putImageData(img, 0, 0);
+/**
+ * `shown` goes to the display canvas (through the Compare wipe); `final` (no X-ray) goes to the
+ * off-screen result canvas that recordings capture. Compare and X-ray never reach a recording.
+ */
+function drawLive(shown, final) {
+  L.lastResult = shown;
+  if (final) {
+    const c = L.resultCanvas;
+    // Never resize while recording: the captured stream would change size mid-clip.
+    if ((c.width !== final.width || c.height !== final.height) && !L.recorder) { c.width = final.width; c.height = final.height; }
+    c.getContext('2d').putImageData(final, 0, 0);
+  }
+  liveWipe.compose(shown, L.lastInput);
 }
 function onLiveFrameOk() {
   if (L.failMsg) { L.failMsg = ''; updateStatus(); }
@@ -1402,7 +1534,21 @@ function applyAdjustLayout() {
 }
 el.liveAdjust.addEventListener('click', () => {
   L.adjustOpen = !L.adjustOpen;                             // remembered for the session
+  if (L.adjustOpen) labPanel.closeSheet();                  // Adjust and Lab are never open together
   applyAdjustLayout();
+});
+
+// --- Compare in Live (flows §7.5): display only, never recorded ---
+const liveWipe = createWipe({
+  stage: el.liveStage, canvas: el.liveCanvas,
+  mirrored: () => L.facing === 'user',
+  redraw: () => { if (L.lastResult) liveWipe.compose(L.lastResult, L.lastInput); },
+  onClose: () => setCompare(el.liveCompare, liveWipe, false),
+});
+el.liveCompare.addEventListener('click', () => {
+  const on = !liveWipe.open;
+  setCompare(el.liveCompare, liveWipe, on);
+  if (on && L.recorder) announce(COPY.compareRecNote);
 });
 WIDE_MQ.addEventListener('change', () => { if (L.open) applyAdjustLayout(); });
 
@@ -1424,10 +1570,11 @@ el.shutter.addEventListener('click', () => {
 async function takePhoto() {
   let frame;
   try { frame = captureFrame(el.liveVideo); } catch (_) { return; }   // full resolution, unmirrored
-  announce(COPY.photoTaken);
+  announce(state.lab.view !== 'final' ? COPY.xrayShutter : COPY.photoTaken);
   el.liveCanvas.animate && el.liveCanvas.animate([{ opacity: 0.4 }, { opacity: 1 }], { duration: 120 });
+  const frameIndex = L.frameIndex;                           // living-grain phase of the captured frame
   closeLive({ restoreFocus: false, silent: true });          // stops all tracks
-  const loaded = await openPhoto(frame, { focus: 'save' });
+  const loaded = await openPhoto(frame, { focus: 'save', frameIndex });
   if (loaded) { await loaded.rendered; announce(COPY.photoReady); el.save.focus({ preventScroll: true }); }
 }
 
@@ -1504,8 +1651,8 @@ function startRecording() {
   if (!L.firstFrame || L.micPending || L.recorder || el.reviewDialog.open) return;
   const audioTrack = L.mic ? L.mic.getAudioTracks()[0] : null;
   try {
-    L.recThumb = thumbCanvas(el.liveCanvas);              // first frame → JPEG thumb + poster
-    L.recorder = new CanvasRecorder(el.liveCanvas, {
+    L.recThumb = thumbCanvas(L.resultCanvas);             // first frame → JPEG thumb + poster
+    L.recorder = new CanvasRecorder(L.resultCanvas, {      // the result canvas: no Compare, no X-ray
       audioTrack, fps: 30, onerror: () => stopRecording({ reason: 'error' }),
     });
     L.recorder.start();
@@ -1523,6 +1670,7 @@ function startRecording() {
   el.recTimer.hidden = false;
   setLocked(true);
   announce(COPY.recStarted);
+  renderBadges();                                            // X-ray "(not recorded)", Compare note
   clearInterval(L.recInterval);
   L.recInterval = setInterval(tickRecording, 250);
 }
@@ -1549,7 +1697,8 @@ async function stopRecording({ reason = 'user' } = {}) {
   el.shutter.setAttribute('aria-disabled', 'true');
   updateStatus();
   const clip = await rec.stop();
-  const layers = layersFor(L.stamp);                      // as they were when it stopped
+  const clipScene = withoutView(currentScene(L.stamp));    // the look as it was when it stopped
+  const layers = clipScene.layers;
   let thumb = null;
   try { thumb = await toBlob(L.recThumb, 'image/jpeg', 0.8); } catch (_) { /* thumb is optional for review */ }
   L.recorder = null;
@@ -1559,6 +1708,7 @@ async function stopRecording({ reason = 'user' } = {}) {
   el.recTimer.hidden = true;
   el.recTimer.classList.remove('rec-timer--ending');
   setLocked(false);
+  renderBadges();
   setShutterReady(L.firstFrame && L.loop);
   updateStatus();
 
@@ -1572,8 +1722,8 @@ async function stopRecording({ reason = 'user' } = {}) {
     if (reason === 'limit') toast(COPY.recLimit);
     const note = clip.error || reason === 'error' ? COPY.recPartial : reason === 'preview' ? COPY.recPreviewStopped : '';
     const full = {
-      ...clip, thumb, layers, note,
-      width: el.liveCanvas.width, height: el.liveCanvas.height,
+      ...clip, thumb, layers, scene: clipScene, note,
+      width: L.resultCanvas.width, height: L.resultCanvas.height,
     };
     if (document.hidden) L.reviewDeferred = full;          // opens when the page is shown again
     else openReview(full);
@@ -1627,13 +1777,13 @@ el.reviewSave.addEventListener('click', async () => {
   el.reviewSave.textContent = 'Saving…';
   const { clip } = R;
   try {
-    const thumb = clip.thumb || await toBlob(thumbCanvas(el.liveCanvas), 'image/jpeg', 0.8);
+    const thumb = clip.thumb || await toBlob(thumbCanvas(L.resultCanvas || el.liveCanvas), 'image/jpeg', 0.8);
     const fit = await db.canFit(clip.blob.size + thumb.size);       // estimate first (contract §8 Quota)
     if (!fit.fits) { reviewNoSpace(); return; }
     const top = clip.layers[clip.layers.length - 1];
     await db.saveSketch({
       mediaType: 'video', video: clip.blob, thumb, durationMs: clip.durationMs, mimeType: clip.mimeType,
-      layers: clip.layers, style: top.style, params: top.params,
+      layers: clip.layers, scene: clip.scene, style: top.style, params: top.params,
       width: clip.width, height: clip.height, title: R.title, opencvVersion: engine.version || '4.13.0',
     });
     R.saved = true;
@@ -1680,7 +1830,8 @@ el.reviewDialog.addEventListener('close', () => {
     if (reason === 'discard') {
       toast(COPY.videoDiscarded, {
         action: 'Undo', duration: 6000,
-        onAction: () => { release(); if (L.open && !el.reviewDialog.open) openReview(R.clip); },
+        // BUG G-01: the clip stays recoverable after Live has closed; the review sheet works outside Live.
+        onAction: () => { release(); if (!el.reviewDialog.open) openReview(R.clip); },
         onClose: (why) => { if (why !== 'action') release(); },
       });
     } else {
@@ -1690,6 +1841,7 @@ el.reviewDialog.addEventListener('close', () => {
   }
   if (L.pendingExit) { const p = L.pendingExit; L.pendingExit = false; closeLive(p); return; }
   if (L.open) el.shutter.focus();
+  else (state.photo ? el.studioGoLive : el.goLive).focus();     // reopened by Undo after Live closed
 });
 
 // ---------- gallery ----------
@@ -1826,8 +1978,19 @@ function closeDetailUrls() {
 }
 
 /** Subtitle (flows.md §2.8, §4.4, §4.5). */
+/** Lab effects that were on for a saved item (flows §7.15; X-ray is never stored). */
+function effectsOf(item) {
+  const sc = item.scene;
+  if (!sc || typeof sc !== 'object') return [];
+  const out = [];
+  if (sc.split && sc.split.on) out.push('Person & background');
+  if (sc.trails && sc.trails.on) out.push('Ghost trails');
+  if (sc.overlays && sc.overlays.on) out.push('Face sparkle');
+  if (sc.grain && sc.grain.living) out.push('Living grain');
+  return out;
+}
 function detailSubtitle(item, d) {
-  const date = fmtDate(item.createdAt);
+  const date = [...effectsOf(item), fmtDate(item.createdAt)].join(' · ');
   const strengths = () => d.layers.map((l) => `${labelOf(l.style)} ${l.strength == null ? 100 : l.strength} %`).join(' + ');
   if (d.mediaType === 'video') return `${d.known ? strengths() : d.name} · ${fmtDuration(item.durationMs || 0)} · ${date}`;
   if (d.layers.length > 1) return `${d.known ? strengths() : d.name} · ${date}`;
@@ -1882,6 +2045,8 @@ el.detailClose.addEventListener('click', () => el.detailDialog.close());
 // fires asynchronously after that, so it must not refocus (BUG F-01).
 let skipDetailRefocus = false;
 el.detailDialog.addEventListener('close', () => {
+  closeDetailCompare({ focus: false });
+  if (state.detail && state.detail.bitmaps) { state.detail.bitmaps.sketch.close(); state.detail.bitmaps.original.close(); }
   el.detailVideo.pause();
   closeDetailUrls();
   state.detail = null;
@@ -1900,21 +2065,45 @@ el.detailDownload.addEventListener('click', () => {
   else if (d.sketchUrl) downloadUrl(d.sketchUrl, `${safeName(d.meta.title)}.png`);
 });
 
-bindHold(el.detailCompare, async () => {
+// Compare in the detail sheet (flows §7.5): the wipe over a canvas showing original | saved result.
+el.detailMedia.style.position = 'relative';             // the wipe is absolutely positioned (CSSOM, CSP-safe)
+el.detailCanvas.style.maxHeight = '56vh';
+el.detailCanvas.style.maxWidth = '100%';
+const detailWipe = createWipe({
+  stage: el.detailMedia, canvas: el.detailCanvas,
+  redraw: () => { const d = state.detail; if (d && d.bitmaps) detailWipe.compose(d.bitmaps.sketch, d.bitmaps.original); },
+  onClose: () => closeDetailCompare(),
+});
+function closeDetailCompare({ focus = true } = {}) {
+  el.detailCompare.setAttribute('aria-pressed', 'false');
+  detailWipe.hide();
+  el.detailCanvas.hidden = true;
+  el.detailImg.hidden = !!(state.detail && state.detail.videoUrl);
+  if (focus) el.detailCompare.focus({ preventScroll: true });
+}
+el.detailCompare.addEventListener('click', async () => {
   const d = state.detail;
   if (!d || d.videoUrl) return;
+  if (detailWipe.open) { closeDetailCompare(); return; }
   try {
-    if (!d.originalUrl) {
-      const blob = await db.getImage(d.meta.id, 'original');
-      if (!blob || state.detail !== d) return;
-      d.originalUrl = URL.createObjectURL(blob);
+    if (!d.bitmaps) {
+      const [sk, or] = await Promise.all([db.getImage(d.meta.id, 'sketch'), db.getImage(d.meta.id, 'original')]);
+      if (!sk || !or || state.detail !== d) { el.detailStatus.textContent = COPY.itemMissing; return; }
+      d.bitmaps = { sketch: await createImageBitmap(sk), original: await createImageBitmap(or) };
+      if (state.detail !== d) { d.bitmaps.sketch.close(); d.bitmaps.original.close(); return; }
     }
-    if (el.detailCompare.getAttribute('aria-pressed') === 'true') el.detailImg.src = d.originalUrl;
-  } catch (_) { /* ignore */ }
-}, () => {
-  const d = state.detail;
-  if (d && d.sketchUrl) el.detailImg.src = d.sketchUrl;
+    el.detailCanvas.width = d.bitmaps.sketch.width;
+    el.detailCanvas.height = d.bitmaps.sketch.height;
+    el.detailImg.hidden = true;
+    el.detailCanvas.hidden = false;
+    el.detailCompare.setAttribute('aria-pressed', 'true');
+    detailWipe.show();
+  } catch (err) {
+    console.error(err);
+    el.detailStatus.textContent = "Couldn't open this item.";
+  }
 });
+
 
 el.detailRename.addEventListener('click', () => {
   if (!state.detail) return;
@@ -1957,10 +2146,12 @@ el.detailEdit.addEventListener('click', async () => {
   try {
     const blob = await db.getImage(d.meta.id, 'original');
     if (!blob) { el.detailStatus.textContent = COPY.itemMissing; return; }
-    const stampLayer = info.layers.find((l) => l.style === 'digicam' && l.params && l.params.stampText);
+    // The whole look: Scene for Wave H items, {layers} for older ones (db.sceneOf); X-ray stays off.
+    const scene = typeof db.sceneOf === 'function' ? db.sceneOf(d.meta) : { layers: info.layers };
+    const stampLayer = (scene.layers || info.layers).find((l) => l.style === 'digicam' && l.params && l.params.stampText);
     el.detailDialog.close();
     // Restores every filter; focus goes to the top filter's pill (flows.md §2.8).
-    await openPhoto(blob, { layers: info.layers, stamp: stampLayer ? stampLayer.params.stampText : '', focus: 'topPill' });
+    await openPhoto(blob, { scene, stamp: stampLayer ? stampLayer.params.stampText : '', focus: 'topPill' });
   } catch (err) {
     console.error(err);
     el.detailStatus.textContent = "Couldn't open the original photo.";
@@ -2197,12 +2388,34 @@ el.repairReset.addEventListener('click', async () => {
   }
 });
 
+// ---------- Lab (src/ui/lab-panel.js; H1: Living grain, X-ray) ----------
+labPanel = createLabPanel({
+  section: el.labSection,
+  sheet: el.labSheet,
+  buttons: [el.studioLab, el.liveLab],
+  getLab: () => state.lab,
+  announce,
+  isWide: () => WIDE_MQ.matches,
+  context: () => ({
+    photo: !state.live.open,                                  // the Studio shows a still photo
+    grainStyles: state.stack.some((l) => GRAIN_STYLES.includes(l.style)),
+  }),
+  onChange: () => {
+    syncStageState();
+    filtersChanged();                                         // Studio re-renders; Live uses it next frame
+  },
+  onSectionToggle: (open) => { db.setSetting('labOpen', open).catch(() => {}); },
+  beforeSheetOpen: () => { if (state.live.adjustOpen) { state.live.adjustOpen = false; applyAdjustLayout(); } },
+});
+WIDE_MQ.addEventListener('change', () => labPanel.place());
+
 // ---------- startup ----------
 async function init() {
   renderFilters();
   try {
     state.settings = await db.getSettings();
     restorePrefs(state.settings);
+    if (state.settings.labOpen === true) labPanel.setSectionOpen(true);
   } catch (err) {
     if (err.name === 'UnavailableError') el.galleryNote.textContent = COPY.unavailable;
   }

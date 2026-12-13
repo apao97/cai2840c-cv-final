@@ -148,7 +148,7 @@ test('each style labels its sliders: label text, accessible name, aria-valuetext
   }
   await page.locator('#detail').focus();
   await page.keyboard.press('PageUp');
-  await expect(page.locator('#detail')).toHaveAttribute('aria-valuetext', 'Grain 60 of 100');   // last style = noir
+  await expect(page.locator('#detail')).toHaveAttribute('aria-valuetext', 'Dots 60 of 100');    // last style = Stipple (Draft, Wave H)
 });
 
 test('per-style slider memory survives switching and a full reload; Reset clears the current style only', async ({ page }) => {
@@ -172,7 +172,8 @@ test('per-style slider memory survives switching and a full reload; Reset clears
   await expect(page.locator('#detail')).toHaveValue('80');
   await pickStyle(page, 'vhs');
   await expect(page.locator('#contrast')).toHaveValue('30');
-  await expect.poll(async () => (await settings(page)).styleParams?.vhs?.contrast, { timeout: 5_000 }).toBe(30);
+  // Wave H (H-D4): slider memory is per side → styleParams.background.<id>
+  await expect.poll(async () => (await settings(page)).styleParams?.background?.vhs?.contrast, { timeout: 5_000 }).toBe(30);
   await expect.poll(async () => (await settings(page)).stack, { timeout: 5_000 }).toEqual([{ style: 'vhs', strength: 100 }]);
 
   await page.reload();
@@ -263,8 +264,13 @@ test('Polaroid: canvas and saved image are larger than the input (border); Compa
   await expect(page.locator('#style-polaroid')).toBeChecked();
   // 640×480: side = round(0.06·480) = 29, bottom = round(0.24·480) = 115 → 698 × 624
   expect([s.w, s.h]).toEqual([698, 624]);
-  await page.locator('#compare').focus();
-  await page.keyboard.down('Space');
+  // Compare (H-D2): open the split-wipe, move it to End (= all original): the original is drawn centred
+  // in the larger Polaroid canvas, and the canvas keeps its size.
+  await page.locator('#compare').click();
+  const handle = page.locator('#stage .wipe__handle');
+  await expect(handle).toBeFocused();
+  await page.keyboard.press('End');
+  await expect(handle).toHaveAttribute('aria-valuetext', 'All original');
   const during = await canvasStats(page);
   expect([during.w, during.h], 'Compare does not resize the canvas').toEqual([698, 624]);
   const centre = await page.evaluate(() => {
@@ -274,7 +280,10 @@ test('Polaroid: canvas and saved image are larger than the input (border); Compa
     return { canvas: [...a].slice(0, 3), original: [o[i], o[i + 1], o[i + 2]] };
   });
   expect(centre.canvas, 'original drawn centred').toEqual(centre.original);
-  await page.keyboard.up('Space');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#compare')).toHaveAttribute('aria-pressed', 'false');
+  const after = await canvasStats(page);
+  expect(after.hash, 'closing Compare restores the result').toBe(s.hash);
   await save(page);
   const [item] = await items(page);
   expect([item.width, item.height]).toEqual([698, 624]);
@@ -366,6 +375,7 @@ test('screenshots: picker for all three groups, light and dark', async ({ page }
   }
   // focus ring + checked state on a chip (keyboard)
   await page.emulateMedia({ colorScheme: 'light' });
+  await showGroup(page, 'retro');                              // the loop ended on Draft (Wave H)
   await page.locator('#style-noir').focus();
   await page.keyboard.press('ArrowLeft');
   await page.locator('#style-picker').screenshot({ path: new URL('chips-focus-light.png', SHOTS).pathname });

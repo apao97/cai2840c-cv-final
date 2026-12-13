@@ -34,3 +34,7 @@ Owner: orchestrator. Each entry names the decision, the reason, and who it affec
 - F-D7: Ink Lines-mode Contrast stays stepped (1/2/3 px).
 - F-D8: "sketch engine" → "image engine"; side pane widened to 380 px.
 - Sign-off: Design accepted. Build accepted pending real OpenCV.js 4.13.0 run. Test: 92/92 unit, 34/34 e2e against the stub; real-OpenCV checks (`e2e/opencv-api.spec.mjs`) still to run.
+
+## Wave H (2026-12-12)
+- Architecture: docs/architecture.md; binding contract and decisions H-D1…H-D12: docs/handoffs/H-contract.md §6.
+- H-D12: model licences at /vendor/LICENSES-models.txt.

@@ -12,6 +12,7 @@ export const GROUPS = Object.freeze([
   { id: 'sketch', label: 'Sketch' },
   { id: 'y2k', label: 'Y2K' },
   { id: 'retro', label: 'Retro' },
+  { id: 'draft', label: 'Draft' },                     // Wave H (H-contract §1a), after Retro
 ]);
 
 export const DEFAULT_STYLE = 'pencil';
@@ -58,6 +59,16 @@ export const STYLES = Object.freeze([
     hint: 'Pop-art comic print', help: ['Bigger dots', 'Darker, bolder print'] },
   { id: 'noir', group: 'retro', label: 'Noir', noun: 'photo', sliders: ['Grain', 'Contrast'],
     hint: 'Moody black and white', help: ['More film grain', 'Deeper blacks, brighter whites'] },
+
+  // ---- Draft (Wave H, flows.md §7.13; noun "drawing") ----
+  { id: 'blueprint', group: 'draft', label: 'Blueprint', noun: 'drawing', sliders: ['Detail', 'Grid'],
+    hint: 'White lines on blue', help: ['More lines, smaller details', 'More drafting grid lines'] },
+  { id: 'linework', group: 'draft', label: 'Linework', noun: 'drawing', sliders: ['Detail', 'Weight'],
+    hint: 'Crisp architect outlines', help: ['More shapes outlined', 'Thicker outer lines'] },
+  { id: 'crosshatch', group: 'draft', label: 'Crosshatch', noun: 'drawing', sliders: ['Density', 'Contrast'],
+    hint: 'Crossed pen shading', help: ['Closer hatching lines', 'Darker shadows, whiter paper'] },
+  { id: 'stipple', group: 'draft', label: 'Stipple', noun: 'drawing', sliders: ['Dots', 'Contrast'],
+    hint: 'Shading made of dots', help: ['More, finer dots', 'Darker shadows, whiter paper'] },
 ].map((s) => Object.freeze(s)));
 
 const BY_ID = new Map(STYLES.map((s) => [s.id, s]));

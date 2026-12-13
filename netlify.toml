@@ -1,9 +1,11 @@
 # netlify.toml — static site, no functions, no secrets (owner: netlify-static-deploy-expert)
-# The only build step downloads the pinned OpenCV.js into vendor/ (not committed to Git).
+# The only build step downloads the pinned OpenCV.js and the Wave H ONNX models
+# (YuNet, PP-HumanSeg) into vendor/ (not committed to Git). Either script failing
+# fails the build.
 
 [build]
   publish = "."
-  command = "sh scripts/fetch-opencv.sh"
+  command = "sh scripts/fetch-opencv.sh && sh scripts/fetch-models.sh"
 
 [build.environment]
   OPENCV_VERSION = "4.13.0"

@@ -184,9 +184,7 @@ test('Exit Live while recording stops and opens the review first; closing it the
 
 test('Undo after Discard still recovers the clip when the review was opened by Exit Live', async ({ page }) => {
   // flows.md §2.12: a clip is never thrown away silently; Discard offers Undo.
-  // BUG G-01 (web-platform-engineer): Discard closes Live (pending exit) and the toast's Undo only reopens
-  // the review `if (L.open)` (src/app.js ~1683), so Undo silently drops the clip. Remove test.fail when fixed.
-  test.fail(true, 'BUG G-01: Undo after Discard does nothing once Live has closed');
+  // BUG G-01 fixed in src/app.js: Undo reopens the review sheet even after Live has closed.
   await openApp(page);
   await goLive(page);
   await page.locator('#capture-video').check();

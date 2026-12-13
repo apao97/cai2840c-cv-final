@@ -10,19 +10,26 @@
 //   INTER_NEAREST/LINEAR/AREA, BORDER_CONSTANT, FONT_HERSHEY_SIMPLEX, LINE_AA,
 //   GaussianBlur with non-square Size(k,1).
 // Constant values match OpenCV's C++ enums (imgproc.hpp / core.hpp).
-export function createMockCv({ putText = true } = {}) {
+// Wave H1 additions (docs/handoffs/H1-opencv-js-expert.md "New cv.* per style/view"):
+//   bilateralFilter (1/3-channel only, like OpenCV), MatVector (push_back/size/get/delete; get() returns
+//   a NEW Mat that must be deleted), findContours (connected components → CV_32SC2 point lists; RETR_LIST /
+//   RETR_EXTERNAL / CHAIN_APPROX_NONE), drawContours (6-arg form, idx or -1), erode, adaptiveThreshold
+//   with a real local mean and THRESH_BINARY / THRESH_BINARY_INV, optional applyColorMap
+//   (createMockCv({ colorMap: true }) adds it with COLORMAP_JET/TURBO and COLOR_BGR2RGBA).
+export function createMockCv({ putText = true, colorMap = false } = {}) {
   const alive = new Set();
   const calls = [];
   let created = 0;
   const C = {
-    CV_8U: 0, CV_8UC1: 0, CV_8UC4: 24,
+    CV_8U: 0, CV_8UC1: 0, CV_8UC3: 16, CV_8UC4: 24, CV_32SC2: 12,
+    RETR_EXTERNAL: 0, RETR_LIST: 1, CHAIN_APPROX_NONE: 1,
     COLOR_RGBA2GRAY: 11, COLOR_GRAY2RGBA: 9, COLOR_RGBA2RGB: 1,
     BORDER_CONSTANT: 0, BORDER_DEFAULT: 4, ADAPTIVE_THRESH_MEAN_C: 0, ADAPTIVE_THRESH_GAUSSIAN_C: 1,
     THRESH_BINARY: 0, THRESH_BINARY_INV: 1,
     INTER_NEAREST: 0, INTER_LINEAR: 1, INTER_AREA: 3,
     FONT_HERSHEY_SIMPLEX: 0, LINE_AA: 16,
   };
-  const channelsOf = (type) => (type === C.CV_8UC4 ? 4 : 1);
+  const channelsOf = (type) => (type === C.CV_8UC4 ? 4 : type === C.CV_8UC3 ? 3 : type === C.CV_32SC2 ? 2 : 1);
   const clamp = (v) => (v < 0 ? 0 : v > 255 ? 255 : Math.round(v));
   class Mat {
     constructor(rows = 0, cols = 0, type = C.CV_8UC1) {
@@ -58,6 +65,26 @@ export function createMockCv({ putText = true } = {}) {
       const m = new Mat(rows, cols, type); calls.push({ fn: 'zeros', rows, cols, type }); return m;
     }
   }
+  // MatVector: owns copies of pushed Mats; get(i) returns a NEW Mat (caller deletes it), as OpenCV.js does.
+  class MatVector {
+    constructor() { this._items = []; this._deleted = false; alive.add(this); created++; }
+    _assertAlive() { if (this._deleted) throw new Error('MatVector use after delete'); }
+    push_back(m) {
+      this._assertAlive();
+      const c = { rows: m.rows, cols: m.cols, _type: m._type, data: m.data.slice() };
+      this._items.push(c);
+    }
+    size() { this._assertAlive(); return this._items.length; }
+    get(i) {
+      this._assertAlive();
+      const it = this._items[i];
+      if (!it) throw new Error('MatVector.get out of range ' + i);
+      const m = new Mat(it.rows, it.cols, it._type); m.data = it.data.slice();
+      calls.push({ fn: 'MatVector.get', i });
+      return m;
+    }
+    delete() { if (this._deleted) throw new Error('double delete'); this._deleted = true; alive.delete(this); }
+  }
   class Size {
     constructor(w, h) { this.width = w; this.height = h; this._deleted = false; alive.add(this); created++; }
     delete() { if (this._deleted) throw new Error('double delete'); this._deleted = true; alive.delete(this); }
@@ -86,7 +113,7 @@ export function createMockCv({ putText = true } = {}) {
   }
 
   const cv = {
-    ...C, Mat, Size,
+    ...C, Mat, Size, MatVector,
     matFromImageData(img) {
       const m = new Mat(img.height, img.width, C.CV_8UC4); m.data.set(img.data); calls.push({ fn: 'matFromImageData' }); return m;
     },
@@ -142,8 +169,69 @@ export function createMockCv({ putText = true } = {}) {
     adaptiveThreshold(src, dst, max, method, type, blockSize, Cc) {
       req1('adaptiveThreshold', src);
       if (blockSize % 2 !== 1 || blockSize < 3) throw new Error('blockSize must be odd >= 3');
-      calls.push({ fn: 'adaptiveThreshold', blockSize, C: Cc });
-      sameAs(src, dst); dst.data.fill(255);
+      if (type !== C.THRESH_BINARY && type !== C.THRESH_BINARY_INV) throw new Error('adaptiveThreshold type must be BINARY or BINARY_INV');
+      calls.push({ fn: 'adaptiveThreshold', blockSize, C: Cc, type });
+      const mean = new Mat(); boxBlur(src, mean, blockSize, blockSize);
+      const s = src.data, mu = mean.data, out = new Uint8Array(s.length);
+      for (let i = 0; i < s.length; i++) { const on = s[i] > mu[i] - Cc; out[i] = (type === C.THRESH_BINARY ? on : !on) ? max : 0; }
+      mean.delete();
+      sameAs(src, dst); dst.data.set(out);
+    },
+    // bilateralFilter(src, dst, d, sigmaColor, sigmaSpace, border): 1 or 3 channels only (OpenCV rule).
+    bilateralFilter(src, dst, d, sc, ss, border) {
+      const cn = src.channels();
+      if (cn !== 1 && cn !== 3) throw new Error(`bilateralFilter needs 1 or 3 channels, got ${cn}`);
+      if (!(d > 0)) throw new Error('bilateralFilter d must be > 0');
+      calls.push({ fn: 'bilateralFilter', d, sc, ss });
+      boxBlur(src, dst, d % 2 ? d : d + 1, d % 2 ? d : d + 1);
+    },
+    erode(src, dst, kernel) {
+      if (!(kernel instanceof Mat) || kernel._deleted) throw new Error('erode needs a live kernel Mat');
+      calls.push({ fn: 'erode', k: kernel.rows });
+      const s = src.data, w = src.cols, r = kernel.rows - 1; sameAs(src, dst);
+      for (let i = 0; i < s.length; i++) { let v = s[i]; for (let d = 1; d <= r; d++) v = Math.min(v, s[i - d] ?? 0, s[i + d * w] ?? 0); dst.data[i] = v; }
+    },
+    // Fake findContours: each 4-connected component of non-zero pixels → one contour of its boundary pixels.
+    findContours(img, contours, hierarchy, mode, method) {
+      req1('findContours', img); img._assertAlive();
+      if (!(contours instanceof MatVector) || contours._deleted) throw new Error('findContours needs a live MatVector');
+      if (!(hierarchy instanceof Mat) || hierarchy._deleted) throw new Error('findContours needs a live hierarchy Mat');
+      if (![C.RETR_LIST, C.RETR_EXTERNAL].includes(mode)) throw new Error('unexpected contour mode ' + mode);
+      if (method !== C.CHAIN_APPROX_NONE) throw new Error('unexpected contour method ' + method);
+      calls.push({ fn: 'findContours', mode });
+      const w = img.cols, h = img.rows, s = img.data, seen = new Uint8Array(w * h);
+      for (let start = 0; start < s.length; start++) {
+        if (!s[start] || seen[start]) continue;
+        const stack = [start], pts = []; seen[start] = 1;
+        while (stack.length) {
+          const i = stack.pop(), x = i % w, y = (i - x) / w;
+          const edge = x === 0 || y === 0 || x === w - 1 || y === h - 1 || !s[i - 1] || !s[i + 1] || !s[i - w] || !s[i + w];
+          if (edge) pts.push(x, y);
+          for (const j of [x > 0 ? i - 1 : -1, x < w - 1 ? i + 1 : -1, y > 0 ? i - w : -1, y < h - 1 ? i + w : -1]) {
+            if (j >= 0 && s[j] && !seen[j]) { seen[j] = 1; stack.push(j); }
+          }
+        }
+        const c = new Mat(pts.length / 2, 1, C.CV_32SC2); c.data = Int32Array.from(pts);
+        contours.push_back(c); c.delete();
+      }
+      hierarchy._shape(1, contours.size(), C.CV_32SC2);
+    },
+    // drawContours(image, contours, contourIdx, color, thickness, lineType) — the 6-argument form.
+    drawContours(img, contours, idx, color, thickness = 1, lineType = 8) {
+      img._assertAlive();
+      if (!(contours instanceof MatVector) || contours._deleted) throw new Error('drawContours needs a live MatVector');
+      if (!Number.isInteger(idx) || idx < -1 || idx >= contours.size()) throw new Error('drawContours bad index ' + idx);
+      if (!Array.isArray(color) || color.length !== 4) throw new Error('drawContours color must be a 4-element scalar');
+      if (!Number.isInteger(thickness) || thickness < 1) throw new Error('drawContours thickness must be an int >= 1');
+      calls.push({ fn: 'drawContours', idx, thickness });
+      const cn = img.channels(), w = img.cols, h = img.rows, r = (thickness - 1) >> 1;
+      const list = idx === -1 ? contours._items : [contours._items[idx]];
+      for (const c of list) for (let k = 0; k < c.data.length; k += 2) {
+        for (let y = c.data[k + 1] - r; y <= c.data[k + 1] + r; y++) for (let x = c.data[k] - r; x <= c.data[k] + r; x++) {
+          if (x < 0 || y < 0 || x >= w || y >= h) continue;
+          for (let ch = 0; ch < cn; ch++) img.data[(y * w + x) * cn + ch] = color[ch];
+        }
+      }
     },
     dilate(src, dst, kernel) {
       if (!(kernel instanceof Mat) || kernel._deleted) throw new Error('dilate needs a live kernel Mat');
@@ -199,6 +287,25 @@ export function createMockCv({ putText = true } = {}) {
       dst.data.set(out);
     },
   };
+  if (colorMap) {
+    Object.assign(cv, { COLORMAP_JET: 2, COLORMAP_TURBO: 20, COLOR_BGR2RGBA: 2 });
+    cv.applyColorMap = (src, dst, map) => {
+      req1('applyColorMap', src);
+      calls.push({ fn: 'applyColorMap', map });
+      const s = src.data, out = new Uint8Array(s.length * 3);
+      for (let i = 0; i < s.length; i++) { out[i * 3] = 255 - s[i]; out[i * 3 + 1] = Math.abs(128 - s[i]) * 2 % 256; out[i * 3 + 2] = s[i]; }
+      dst._shape(src.rows, src.cols, C.CV_8UC3); dst.data.set(out);
+    };
+    const cvt = cv.cvtColor;
+    cv.cvtColor = (src, dst, code, dcn) => {
+      if (code !== cv.COLOR_BGR2RGBA) return cvt(src, dst, code, dcn);
+      if (src.channels() !== 3) throw new Error('BGR2RGBA needs 3ch');
+      calls.push({ fn: 'cvtColor', code });
+      const s = src.data, n = src.rows * src.cols, out = new Uint8Array(n * 4);
+      for (let i = 0; i < n; i++) { out[i * 4] = s[i * 3 + 2]; out[i * 4 + 1] = s[i * 3 + 1]; out[i * 4 + 2] = s[i * 3]; out[i * 4 + 3] = 255; }
+      dst._shape(src.rows, src.cols, C.CV_8UC4); dst.data.set(out);
+    };
+  }
   if (putText) {
     // cv.putText(img, text, org, fontFace, fontScale, color, thickness, lineType, bottomLeftOrigin)
     // Draws one filled box per non-space character (enough to prove pixels change).

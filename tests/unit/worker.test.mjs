@@ -57,7 +57,7 @@ test('worker + engine: unknown style id → RenderError "Unknown style", engine 
   assert.equal(ok.width, 40);
 });
 
-test('worker + engine: all 15 styles render through the real worker; Polaroid output is larger', async () => {
+test('worker + engine: all 19 catalog styles render through the real worker; Polaroid output is larger', async () => {
   const log = [];
   const e = new SketchEngine('/src/sketch.worker.js', { WorkerImpl: makeVmWorkerClass(log) });
   await e.ready;

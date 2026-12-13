@@ -131,10 +131,8 @@ test.describe('camera denied', () => {
 
 for (const [w, h] of [[320, 568], [375, 667], [390, 844]]) {
   test(`Exit Live stays tappable and the sheet stays on screen with Adjust open at ${w}×${h}`, async ({ page }) => {
-    // BUG G-02 (Sable): with Adjust open the sheet grows to ~55dvh and covers Exit Live at 320×568 and
-    // 375×667 (elementFromPoint at the Exit button = the group switch); at 320×568 the sheet's top is above
-    // the viewport (−28 px). 390×844 is fine. Remove test.fail for those sizes when fixed.
-    test.fail(w < 390, 'BUG G-02: Adjust sheet covers Exit Live on short phones');
+    // BUG G-02 (fixed by Sable, CP3): the Live sheet sits in a minmax(0, auto) grid row and scrolls inside,
+    // so it can no longer grow over the top bar or above the viewport.
     await page.setViewportSize({ width: w, height: h });
     await openApp(page);
     await goLive(page);

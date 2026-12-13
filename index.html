@@ -63,6 +63,7 @@
         <div>
           <div class="stage" id="stage">
             <canvas id="preview-canvas" width="1" height="1" role="img" aria-label="Preview"></canvas>
+            <div class="stage-badges" id="stage-badges"></div>              <!-- max 2; .wipe is appended by src/ui/wipe.js -->
             <span class="stage__chip glass" id="updating-chip" hidden>Updating…</span>
           </div>
           <p class="stage__info" id="stage-info"></p>
@@ -81,11 +82,12 @@
           <!-- Style picker for the selected filter (flows.md §2.4). Moved into .live__sheet in Live. -->
           <div class="controls__group" id="picker-block">
             <span class="controls__label" id="style-label">Style</span>
-            <fieldset class="segmented" id="style-group" aria-labelledby="style-label">
+            <fieldset class="segmented segmented--4" id="style-group" aria-labelledby="style-label">
               <legend>Style group</legend>
               <div class="segmented__option"><input type="radio" name="style-group" id="style-group-sketch" value="sketch" checked><label for="style-group-sketch">Sketch</label></div>
               <div class="segmented__option"><input type="radio" name="style-group" id="style-group-y2k" value="y2k"><label for="style-group-y2k">Y2K</label></div>
               <div class="segmented__option"><input type="radio" name="style-group" id="style-group-retro" value="retro"><label for="style-group-retro">Retro</label></div>
+              <div class="segmented__option"><input type="radio" name="style-group" id="style-group-draft" value="draft"><label for="style-group-draft">Draft</label></div>
             </fieldset>
             <!-- Chips for the shown group are rendered by app.js from src/style-catalog.js. -->
             <fieldset class="chip-grid" id="style-picker">
@@ -122,9 +124,16 @@
             </div>
           </fieldset>
 
+          <!-- Lab (flows.md §7.3): section on wide screens, "Lab · n" button + half sheet on phones. -->
+          <section class="lab-section controls__group" id="lab-section" aria-label="Lab">
+            <button type="button" class="lab-section__toggle" id="lab-section-toggle" aria-expanded="false" aria-controls="lab-section-body"><span>Lab</span><span class="lab-button__count" hidden></span></button>
+            <div class="lab-section__body" id="lab-section-body" hidden></div>
+          </section>
+          <button type="button" class="btn lab-button" id="studio-lab" aria-haspopup="dialog" aria-expanded="false" aria-label="Lab, no effects on"><span class="icon-flask" aria-hidden="true"></span><span class="lab-button__text">Lab</span><span class="lab-button__count" hidden></span></button>
+
           <div class="controls__group">
             <div class="controls__row">
-              <button type="button" class="btn" id="compare" aria-pressed="false">Hold to Compare</button>
+              <button type="button" class="btn compare-toggle" id="compare" aria-pressed="false"><span class="icon-compare" aria-hidden="true"></span><span class="compare-toggle__text">Compare</span></button>
             </div>
             <button type="button" class="btn btn--primary btn--large btn--block" id="save">Save to Gallery</button>
             <button type="button" class="btn btn--block" id="studio-go-live"><span class="icon-camera" aria-hidden="true"></span><span>Go Live</span></button>
@@ -159,6 +168,7 @@
       <h2 class="sr-only" id="live-heading" tabindex="-1">Live camera</h2>
       <video id="live-video" muted playsinline hidden></video>
       <canvas id="live-canvas" width="1" height="1" role="img" aria-label="Live preview"></canvas>
+      <div class="stage-badges" id="live-badges"></div>
       <span class="visually-hidden" id="locked-desc"></span>
       <div class="live__message glass" id="live-message" hidden>
         <p class="live__message-text" id="live-message-text"></p>
@@ -171,6 +181,7 @@
     </div>
     <!-- DOM order = tab order (flows.md §5): Exit → Shutter → Photo/Video → Sound → Flip → tray → picker → Adjust. -->
     <button type="button" class="live__exit" id="live-exit"><span class="icon-close" aria-hidden="true"></span><span>Exit Live</span></button>
+    <button type="button" class="compare-toggle" id="live-compare" aria-pressed="false"><span class="icon-compare" aria-hidden="true"></span><span class="compare-toggle__text">Compare</span></button>
     <button type="button" class="shutter" id="shutter" aria-label="Take photo" aria-disabled="true"></button>
     <fieldset class="segmented capture-mode" id="capture-mode">
       <legend>Capture</legend>
@@ -178,17 +189,28 @@
       <div class="segmented__option"><input type="radio" name="capture-mode" id="capture-video" value="video"><label for="capture-video">Video</label></div>
     </fieldset>
     <p class="capture-mode capture-mode--note" id="capture-unsupported" hidden>Video recording isn't available in this browser. Photos still work.</p>
-    <button type="button" class="live__sound" id="live-sound" aria-pressed="false" aria-label="Sound" hidden><span class="icon-sound" aria-hidden="true"></span></button>
     <button type="button" class="live__flip" id="live-flip" aria-label="Flip camera" hidden><span class="icon-flip" aria-hidden="true"></span></button>
+    <button type="button" class="live__sound" id="live-sound" aria-pressed="false" aria-label="Sound" hidden><span class="icon-sound" aria-hidden="true"></span></button>
     <p class="live__status" id="live-status" role="status" aria-live="polite"></p>
     <p class="rec-timer" id="rec-timer" role="timer" aria-label="Recording time" hidden><span id="rec-time">00:00</span><span class="rec-timer__ends" id="rec-ends" hidden> · Ends at 01:00</span></p>
     <!-- #layer-bar is moved here (grid area "bar") while Live is open. -->
     <div class="live__sheet" id="live-sheet">
-      <!-- #picker-block is moved in before Adjust; the Adjust panel receives #layer-controls. -->
-      <button type="button" class="btn btn--plain live__adjust" id="live-adjust" aria-expanded="false" aria-controls="live-adjust-panel">Adjust</button>
+      <!-- #picker-block is moved in first; the Adjust panel receives #layer-controls; wide screens also get #lab-section. -->
       <div class="live__adjust-panel" id="live-adjust-panel" hidden></div>
     </div>
+    <!-- Bottom row on phones (visual-spec H.13): Adjust · Shutter · Lab. Hidden on wide screens (CSS + app.js). -->
+    <button type="button" class="btn btn--plain live__adjust" id="live-adjust" aria-expanded="false" aria-controls="live-adjust-panel">Adjust</button>
+    <button type="button" class="btn lab-button" id="live-lab" aria-haspopup="dialog" aria-expanded="false" aria-label="Lab, no effects on"><span class="icon-flask" aria-hidden="true"></span><span class="lab-button__text">Lab</span><span class="lab-button__count" hidden></span></button>
   </section>
+
+  <!-- S8: Lab half sheet (phones; flows.md §7.3) -->
+  <dialog id="lab-sheet" class="sheet glass lab-sheet" aria-labelledby="lab-sheet-title">
+    <div class="lab-sheet__header">
+      <h2 class="sheet__title" id="lab-sheet-title" tabindex="-1">Lab</h2>
+      <button type="button" class="btn btn--plain" data-act="lab-done">Done</button>
+    </div>
+    <div class="lab-sheet__body"></div>
+  </dialog>
 
   <!-- S2a: Add a filter (flows.md §2.10) -->
   <dialog id="add-dialog" class="sheet glass" aria-labelledby="add-title">
@@ -197,11 +219,12 @@
       <button type="button" class="btn btn--plain" id="add-close">Close</button>
     </div>
     <div class="sheet__body">
-      <fieldset class="segmented" id="add-group">
+      <fieldset class="segmented segmented--4" id="add-group">
         <legend>Style group</legend>
         <div class="segmented__option"><input type="radio" name="add-group" id="add-group-sketch" value="sketch" checked><label for="add-group-sketch">Sketch</label></div>
         <div class="segmented__option"><input type="radio" name="add-group" id="add-group-y2k" value="y2k"><label for="add-group-y2k">Y2K</label></div>
         <div class="segmented__option"><input type="radio" name="add-group" id="add-group-retro" value="retro"><label for="add-group-retro">Retro</label></div>
+        <div class="segmented__option"><input type="radio" name="add-group" id="add-group-draft" value="draft"><label for="add-group-draft">Draft</label></div>
       </fieldset>
       <fieldset class="chip-grid" id="add-picker">
         <legend class="sr-only">Sketch styles</legend>
@@ -234,7 +257,7 @@
       <button type="button" class="btn btn--plain" id="detail-close">Done</button>
     </div>
     <div class="sheet__body">
-      <div class="sheet__media"><img id="detail-img" alt=""><video id="detail-video" controls playsinline preload="metadata" hidden></video></div>
+      <div class="sheet__media" id="detail-media"><img id="detail-img" alt=""><canvas id="detail-canvas" width="1" height="1" role="img" aria-label="Compare view" hidden></canvas><video id="detail-video" controls playsinline preload="metadata" hidden></video></div>
       <p class="note" id="detail-meta"></p>
       <form id="rename-form" class="controls__row" hidden>
         <label for="rename-input" class="sr-only">Name</label>
@@ -246,7 +269,7 @@
     </div>
     <div class="sheet__footer">
       <button type="button" class="btn btn--destructive" id="detail-delete">Delete</button>
-      <button type="button" class="btn" id="detail-compare" aria-pressed="false">Hold to Compare</button>
+      <button type="button" class="btn compare-toggle" id="detail-compare" aria-pressed="false"><span class="icon-compare" aria-hidden="true"></span><span class="compare-toggle__text">Compare</span></button>
       <button type="button" class="btn" id="detail-rename">Rename</button>
       <button type="button" class="btn" id="detail-edit">Edit Again</button>
       <button type="button" class="btn btn--primary" id="detail-download">Download</button>

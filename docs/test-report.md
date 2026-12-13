@@ -3,12 +3,12 @@
 Owner: qa-test-engineer. Date: 2026-12-05. Environment: cloud build sandbox (Linux, Node 22.23.5, Google Chrome stable preinstalled at `/usr/bin/google-chrome`).
 
 ## Summary
-Latest run: **Wave G** (Live camera, filter stacks, video), 2026-12-12. Details in [Wave G](#wave-g--live-camera-filter-stacks-and-video-2026-12-12). The Wave D and Wave F sections below are kept as the record of those waves; their tests still run and pass.
+Latest run: **Wave H1** (CP3 "Looks": Draft pack, Living grain, X-ray, Compare split-wipe, Lab, Scene, renderScene, sessions, model loader), 2026-12-13. Details in [Wave H1](#wave-h1--looks-2026-12-13). The Wave D, F and G sections below are kept as the record of those waves; their tests still run and pass.
 
 | Suite | Where | Result |
 |---|---|---|
-| Unit + contract tests (`tests/unit/*.test.mjs`, node:test) | executed here | **127 / 127 pass** (Wave F: 92) |
-| End-to-end (`tests/e2e/*.spec.mjs`, Playwright 1.65.2) in system Chrome with the **OpenCV stub**, fake camera and microphone | executed here | **62 / 62 pass** in each of two full runs. That includes **3 expected failures** pinned to open bugs G-01 and G-02. |
+| Unit + contract tests (`tests/unit/*.test.mjs`, node:test) | executed here | **170 / 170 pass** (Wave G: 127) |
+| End-to-end (`tests/e2e/*.spec.mjs`, Playwright 1.65.2) in system Chrome with the **OpenCV stub**, fake camera and microphone | executed here | **82 / 82 pass** in the final full run, including **2 expected failures** pinned to H1-01 and H1-02. Run 1 also gave 82 / 82. Run 2 had 1 flaky failure (Live Compare focus), traced to a test-side race, fixed, then passed 10 / 10 repeats. See O-H6. |
 | End-to-end with the **real OpenCV.js 4.13.0** | not executed here | **Not verified here** |
 | Firefox / WebKit projects, real cameras and microphones, iOS | not executed here | **Not verified here** |
 
@@ -260,3 +260,114 @@ PW_CHANNEL=chrome PW_PORT=8091 OPENCV_STUB=1 npx playwright test --project=chrom
 - Config: `tests/playwright.config.mjs` (microphone permission).
 - Screenshots: `tests/screenshots/wave-g/`.
 - `tests/helpers/mock-cv.mjs` and `tests/fixtures/opencv-stub.js` needed no change: both already have channel-generic 4-channel `addWeighted`, 1-channel `resize` and `convertTo` (checked by the stack tests).
+
+---
+
+## Wave H1 — Looks (2026-12-13)
+Scope (H-contract §0, §1; decisions H-D2, H-D4, H-D8; DOM from `docs/handoffs/H1-web-platform-engineer.md`):
+- **Code under test:**
+  - the Draft group (`blueprint`, `linework`, `crosshatch`, `stipple`, noun "drawing")
+  - Living grain (`params.phase` / `scene.grain.living`)
+  - X-ray (`src/fx/views.js`, `scene.view`)
+  - the Scene pipeline (`src/fx/scene.js`, `engine.renderScene`)
+  - per-session worker state, and the model loader (`src/fx/models.js`, `engine.loadModel`/`cancelModel`)
+  - the page-side Scene model (`src/scene.js`)
+  - db `scene`/`palette`/recipes
+  - Compare split-wipe (`src/ui/wipe.js`) and the Lab (`src/ui/lab-panel.js`)
+- **Rechecked:** G-02, O-G1 and G-03.
+
+### How to run (H1)
+```sh
+cd tests && npm run test:unit                                        # 170 tests
+PW_CHANNEL=chrome PW_PORT=8091 OPENCV_STUB=1 npx playwright test --project=chromium --config playwright.config.mjs
+```
+- `tests/serve.mjs` now serves `.txt` as `text/plain; charset=utf-8`, matching Netlify for `/vendor/LICENSES-models.txt`.
+- Screenshots go to `tests/screenshots/wave-h1/`. They include:
+  - the Studio at 375×667 with "Lab · 1"
+  - Compare in the detail sheet on a portrait photo
+  - Live at 844×390
+  - Exit Live after G-02 at 320, 375 and 390 px
+  - axe states with the Lab open
+
+### Deliberately changed tests (updated, not app bugs)
+- `contracts` #13: the build command is now `sh scripts/fetch-opencv.sh && sh scripts/fetch-models.sh`.
+- `styles`, `stack` and `worker`: 19 styles in 4 groups (`draft` last, noun "drawing").
+- `a11y-keyboard` and wave-f Polaroid: Hold to Compare → the Compare toggle with a slider handle (H-D2). The Polaroid test opens Compare, presses End ("All original") and checks the original is centred in the larger canvas.
+- wave-f labels: the last style is Stipple, so PageUp gives "Dots 60 of 100".
+- wave-f slider memory: `styleParams.background.vhs` (H-D4).
+- wave-f screenshots: show Retro before focusing `#style-noir`.
+- `live-filters`: the pill names are now exact ("Glow, filter 2 of 2, strength 70 %"; G-03 fixed).
+- `util.mjs`: `trackRenders` wraps `renderScene`, which resolves `{imageData, extras}`. The `settle()` key adds `#edges`/`#luma` and `#grain`.
+
+### Mock and stub additions
+These are the calls on opencv-js-expert's H1 list.
+- **`tests/helpers/mock-cv.mjs`**, with argument checks:
+  - `bilateralFilter` (1 or 3 channels only, as in OpenCV)
+  - `MatVector` (`push_back`/`size`/`get`/`delete`; `get()` returns a **new** Mat that must be deleted)
+  - `findContours` (connected components → CV_32SC2 points; `RETR_LIST`/`RETR_EXTERNAL`, `CHAIN_APPROX_NONE`)
+  - the 6-argument `drawContours` (index or −1)
+  - `erode`
+  - `adaptiveThreshold` with a real local mean and `THRESH_BINARY`/`THRESH_BINARY_INV`
+  - 1-channel `resize` (already generic)
+  - an optional `applyColorMap` (`createMockCv({colorMap:true})` adds it with `COLORMAP_JET`/`TURBO` and `COLOR_BGR2RGBA`)
+- **`tests/fixtures/opencv-stub.js`**: the same calls, except `applyColorMap`, so the browser exercises the X-ray Brightness LUT fallback.
+
+### Results: unit (executed: 170 / 170 pass)
+| File | Wave H1 cases |
+|---|---|
+| `looks.test.mjs` (21, new) | **Draft:**<ul><li>monotonic mappings; size, alpha 255, determinism and 0 leaks over a slider grid (including 97×31 and 5×7)</li><li>0 leaks when bilateralFilter, findContours, drawContours, adaptiveThreshold, Canny, resize or erode throws</li><li>Linework deletes every `MatVector.get()` Mat and does a RETR_LIST pass, then a RETR_EXTERNAL pass</li><li>slider direction on pixels: Blueprint Detail → more white linework, Grid → more lines; Linework Detail/Weight → more ink; Crosshatch Density → darker, Contrast → more contrast; Stipple Dots → finer texture, Contrast → more contrast</li></ul>**Living grain:**<ul><li>phase absent, `0`, `"0"`, junk, `null` or `NaN` → **byte-identical** for all 19 styles</li><li>phase > 0 changes the 8 listed styles (digicam, sepia, vhs, noir, glitch, halftone, webcam, stipple), is deterministic per phase, and differs frame to frame</li><li>the other 11 (including Polaroid paper and Blueprint mottling) ignore the phase</li></ul>**X-ray:**<ul><li>edges = pure cyan on black</li><li>luma uses `applyColorMap` when present, the LUT otherwise, and the LUT again (leak-free) if it throws</li><li>final or unknown → a new copy</li></ul>**renderScene:**<ul><li>a plain scene = `applyStack`, with no extras; the caller's scene is not mutated</li><li>living off at any frame, or on at frame 0, = `applyStack`; on at frame 5 = phase 5, frames 5 and 6 differ, `frameIndex` is floored</li><li>**`extras.final` is present and equals the pre-view image for edges and luma (a separate buffer), and absent for final**</li><li>H2 blocks are no-ops until their modules exist; a registered `sceneStage` hook gets `ctx.state`/`frameIndex` and can set extras</li></ul> |
+| `scene.test.mjs` (9, new) | `src/scene.js`:<ul><li>defaults are all off; `cleanParams` clamps and handles modes and stamps; `migrateStyleParams` maps flat → background side, keeps per-side, drops unknown ids (H-D4)</li><li>`normalizeLayers`: unique, top 3 kept, Polaroid on top, no Polaroid on the person side (H-D10), never an empty background</li><li>`migrateScene` from a Scene, `{layers}`, an old record, `{scene}`, Wave G `{stack}` and junk (never throws; only a literal `true` turns a feature on)</li><li>`withoutView` makes a deep copy</li><li>`buildScene`/`readScene` round trip with per-side params and the Digicam stamp; `countEffects`; `isPlainScene`</li><li>`validateRecipe`: drops unknown fields and `view`, trims the name, and returns badJson / newer / badValues (12 cases) / unknownStyle (lists the ids)</li><li>`serializeRecipe` round-trips</li></ul> |
+| `sessions-models.test.mjs` (9, new) | The real worker, every existing `fx/*.js` and the real engine in `vm`, with fake fetch, Cache Storage and FS:<ul><li>`ready.fx` lists the loaded and 404 scripts</li><li>`renderScene` resolves `{imageData, extras}`; a plain scene gives the same bytes as `renderStack`; `extras.final` arrives through the worker</li><li>validation (empty, > 3, duplicate, Polaroid in subject, duplicate subject → badStack; unknown → "Unknown style"; unknown keys pass)</li><li>**sessions:** state kept per id; LRU of 4 disposes the least recent (`.delete()` at depth 3); `resetSession` disposes only that id; calls without an id get a temporary state disposed after the job; a restart clears every session</li><li>**models:** progress events with total = known size (not `content-length`) and a final = total; one FS write; `lenslab-models-v1` cache put; a second worker loads from the cache with no fetch; file-name alias; network error / HTTP 500 / wrong size → `network`; unknown name / FS failure → `engine`; EEXIST accepted; a truncated cache entry is re-downloaded</li><li>**cancel:** `cancelModel` → `AbortError`/`cancelled` for the original and the joined promise; renders keep working during a download; cancel then reload starts fresh</li></ul> |
+| `db.test.mjs` (+4) | <ul><li>scene saved **without `view`** (caller untouched); `layers` = `scene.layers`; `style`/`params` from the top; palette round trip through list and export</li><li>`scene.layers` wins over `layers`; a scene with no layers takes `layers`; videos keep a scene</li><li>`sceneOf` (stored, or `{layers}` for old items)</li><li>9 bad scene/palette inputs → `TypeError`, nothing written</li><li>recipes: newest first, `view` stripped, name trimmed and capped at 120, replace by id moves it to the front, cap 50 (oldest dropped), delete, 7 bad inputs change nothing, stored under settings `recipes`</li></ul> |
+
+### Results: e2e in Chrome with the stub (executed)
+| Spec | What it checks | Result |
+|---|---|---|
+| `wave-h1` ×20 (new) | <ul><li>**Draft:** `.segmented--4`; chips, labels and hints ≤ 4 words; "Blueprint drawing" in the canvas name and the saved title; Pencil + Blueprint = drawing (paper stage); Blueprint + VHS = photo.</li><li>**Living grain (wide Lab section):** a `role=switch` named "Living grain"; notes "No change on a still photo." / "None of your filters use grain right now." that go away when a grain style is added; "Lab · 1"; renders through `renderScene`; saved in the scene. In Live, frames carry one `sessionId` and a rising `frameIndex`.</li><li>**X-ray:** `.is-xray`; badge "X-ray: Edges/Brightness"; canvas name "…, X-ray Edges"; edges = 100 % cyan or black; **the saved PNG is the grey final**, and the scene has no `view`. The ✕ "Turn off X-ray" restores the exact result. X-ray never survives a reload.</li><li>**X-ray in Live:** the display is cyan; the **off-screen result canvas is not**; the badge says "(not recorded)" while recording; the **video thumb (first recorded frame) is not X-ray**; the shutter photo is saved without `view`.</li><li>**Compare in the Studio:** handle focused, arrows ±2, Page ±10, Home "All result" = the result hash, End "All original" = exactly the photo, Esc closes and returns focus, no extra render.</li><li>**Compare in Live:** keys work; "Videos record the result only." while recording; Esc on the handle closes Compare, not Live.</li><li>**Compare in the detail sheet** on a portrait photo: the line and the original/result seam agree at 50/20/80 % (Sable's check).</li><li>**Lab on phones (390 px):** names "Lab, no effects on" → "Lab, 1 effect on"; focus goes to the sheet title; Esc/Done return focus; in Live, opening the Lab closes Adjust.</li><li>**Sable:** the 375×667 Studio shows "Lab · 1" (44 px button, inside the viewport).</li><li>**Edit Again** restores Stipple + VHS 60 % and Living grain, with X-ray off, focus on the top pill; the title is "Stipple + VHS photo, {date}"; the detail line says "Living grain".</li><li>**G-03 exact name** "Glow, filter 2 of 2, strength 70 %"; **pill size unchanged by the hidden name span** (Sable): width and height the same with and without it, the span ≤ 1 px, pills ≥ 44 px.</li><li>**G-02 recheck** at 320×568, 375×667 and 390×844 with Adjust open: Exit Live is hit-tested and really tappable, and the sheet stays inside the viewport.</li><li>**O-G1 recheck** at 844×390: Strength, Detail and Contrast are visible and hit-testable without scrolling.</li><li>**axe** with the Lab open (X-ray and Living grain on), Compare open, and the Live Lab, at 1280×800 and 390×844, light and dark: **0 violations of any impact**.</li></ul> | 18 pass + **2 expected fails** (H1-01, H1-02) |
+| `opencv-api` | Adds `bilateralFilter`, `findContours` → `MatVector` → `get(i)` → delete, the 6-argument `drawContours` with LINE_AA, `erode`, `adaptiveThreshold` BINARY_INV, and the `RETR_*`/`CHAIN_APPROX_NONE` constants; `applyColorMap` is reported, not required | pass **against the stub only**; this is the check to run with real 4.13.0 |
+| `live-a11y` (G-02 ×3) | `test.fail` removed by Sable; passes at all three sizes | pass |
+| all earlier specs | Wave D/F/G, updated as listed above | pass |
+
+### Bugs (Wave H1)
+- **`BUG H1-01` (low–medium) — suspected owner: web-platform-engineer.**
+  - Steps: Studio → turn on Living grain and X-ray → tap a Draft chip (e.g. Blueprint); or in Live with Living grain on, change VHS → Pencil by tapping the chip.
+  - Expected: the same refresh as every other filter change (`syncStageState()`). That means the paper stage for drawings, the canvas name "Blueprint drawing preview, X-ray Edges", and the grain note updating ("None of your filters use grain right now.").
+  - Actual: `setLayerStyle()` (`src/app.js` ~758) toggles `.stage--photo` itself with the Wave G rule `noun !== 'sketch'` and never calls `syncStageState()`. So a Draft drawing gets the photo stage, the canvas name drops ", X-ray …", and the Lab note stays stale until another change.
+  - Evidence: `wave-h1` › "chip swap refreshes the stage…" (`test.fail`).
+  - Fix: call `syncStageState()` in place of the two lines.
+- **`BUG H1-02` (low–medium) — suspected owner: web-platform-engineer** (Sable for the visual side).
+  - Steps: save a portrait photo (300×600) → open it in the gallery → Compare → move the handle to 20 % or 80 %.
+  - Expected: the handle range maps onto the image, so 20 % shows 20 % of the original.
+  - Actual: the detail-sheet wipe spans the whole `#detail-media` box, not the letterboxed image. At 20 % the line is 63 px **left of** the image (all result shown, valuetext "20 percent original"); at 80 % it is right of it (all original). Measured: image 539–741 px, line 476 px (20 %), 640 px (50 %), 804 px (80 %). Only about 38–62 % of the travel changes the picture.
+  - Line and seam do agree, so nothing is drawn wrong; the range and the spoken value are misleading.
+  - Evidence: `wave-h1` › "detail Compare on a portrait photo…" (`test.fail`) and the annotations of the seam test.
+  - The Studio stage handles letterboxing, according to the hand-off; it wasn't tested with a portrait here.
+
+### Observations (no bug filed)
+- **O-H1:** `scene.js` `GRAIN_STYLES` includes `polaroid`, but opencv-js-expert decided Polaroid's paper does not animate. With only Polaroid in the stack and Living grain on, the Lab shows no "None of your filters use grain" note, yet nothing moves. This is for the orchestrator to decide (Wren's copy or opencv's decision).
+- **O-H2:** a **negative** `params.phase` (e.g. −3) is not treated as 0 by every style (Digicam reseeds). The contract only defines frame indexes ≥ 0 and `fx/scene.js` never passes a negative one, so this is not filed.
+- **O-H3:** in Live at 844×390 the Compare toggle's icon touches its label with no gap (screenshot `og1-844x390.png`). Visual only, for Sable.
+- **O-H4:** `engine.loadModel('face_detection_yunet_2023mar.onnx')` resolves with `{model: <the alias>}` rather than `'yunet'`. The path is right and the hand-off doesn't say which name to echo.
+- **O-H6 (for web-platform-engineer):** when the review sheet closes, Chrome restores focus to the shutter, then the sheet's own async `close` handler (`src/app.js` ~1843) focuses the shutter **again**. While the Live loop is busy, that handler ran 300 ms+ later in about half of 10 headless runs. Keys pressed in that window land on the shutter: in one run Esc meant for the Compare handle exited Live instead. This was a test race (the test now waits for the handler) and the window is short for a person, but it would go away if the handler skipped refocusing when focus has already moved to something other than `<body>` or the shutter.
+- **O-H5:** the vm worker harness can't run the dev `__hang` style, because the vm shares Node's thread. The restart path is covered with the fake Worker (`engine-stack.test`) and in Chrome (`watchdog.spec`).
+
+### Not verified here (H1)
+1. **Real OpenCV.js 4.13.0:**
+   - whether `bilateralFilter`, `findContours`, the 6-argument `drawContours`, `MatVector` (`size`/`get`/`delete`), `erode`, `adaptiveThreshold` with `THRESH_BINARY_INV`, and **`applyColorMap`** (optional; the LUT fallback is used if it's missing) exist and accept these argument shapes. `e2e/opencv-api.spec.mjs` now checks all of them; run it without `OPENCV_STUB`.
+   - real Draft looks; the stub's global-ish `adaptiveThreshold` makes Blueprint fills look wrong.
+2. **Linework live timing** on 480-px frames (one `drawContours` per kept contour; opencv-js-expert's main risk), then Digicam and the 3-filter stacks. Real `cv.FS_createDataFile`, real Cache Storage and the real model files (`fetch-models.sh` hashes, `/vendor/models/*` headers) also need a real build.
+3. **Safari:**
+   - `captureStream()` from the **off-screen** result canvas that Live now records from, which Safari may not support for a canvas that is never in the DOM
+   - MediaRecorder mp4
+   - `<dialog>` and `inert` behaviour
+   - the range-input handle styling of `.wipe__handle`
+4. **Firefox:** not installed here, and the Playwright browser download is blocked.
+5. **Real cameras and microphones, iOS, and a screen-reader pass** of the Lab switches and the Compare slider (VoiceOver/NVDA).
+
+### Test-code changes this checkpoint (no app files touched)
+- **New:** `tests/unit/looks.test.mjs`, `tests/unit/scene.test.mjs`, `tests/unit/sessions-models.test.mjs`, `tests/e2e/wave-h1.spec.mjs`
+- **Extended:**
+  - unit: `tests/unit/db.test.mjs`, `tests/unit/contracts.test.mjs`, `tests/unit/styles.test.mjs`, `tests/unit/stack.test.mjs`, `tests/unit/worker.test.mjs`
+  - helpers: `tests/helpers/mock-cv.mjs`, `tests/fixtures/opencv-stub.js`, `tests/e2e/util.mjs`, `tests/serve.mjs`
+  - e2e: `tests/e2e/a11y-keyboard.spec.mjs`, `tests/e2e/wave-f.spec.mjs`, `tests/e2e/live-filters.spec.mjs`, `tests/e2e/opencv-api.spec.mjs`
+- Screenshots: `tests/screenshots/wave-h1/`.

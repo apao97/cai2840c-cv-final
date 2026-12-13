@@ -124,7 +124,14 @@
     return {
       detail: slider(p.detail), contrast: slider(p.contrast), mode: p.mode,
       stampText: typeof p.stampText === 'string' ? p.stampText : '',
+      phase: phaseOf(p.phase),
     };
+  }
+
+  /** Living-grain phase (H-contract §1b): integer frame index; absent/junk -> 0. */
+  function phaseOf(v) {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.trunc(n) : 0;
   }
 
   // ---------- styles ----------
@@ -211,7 +218,8 @@
   // ======================================================================
 
   const FALLBACK = { INTER_NEAREST: 0, INTER_LINEAR: 1, INTER_AREA: 3, BORDER_CONSTANT: 0,
-    FONT_HERSHEY_SIMPLEX: 0, LINE_AA: 16 };
+    FONT_HERSHEY_SIMPLEX: 0, LINE_AA: 16,
+    THRESH_BINARY_INV: 1, RETR_EXTERNAL: 0, RETR_LIST: 1, CHAIN_APPROX_NONE: 1 };
   function K(cv, name) { return typeof cv[name] === 'number' ? cv[name] : FALLBACK[name]; }
 
   function hashStr(s) {
@@ -219,9 +227,12 @@
     for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
     return h;
   }
-  /** mulberry32 seeded from style id + width*height. Returns () -> [0, 1). */
-  function makeRng(styleId, w, h) {
+  /** mulberry32 seeded from style id + width*height (+ living-grain phase). Returns () -> [0, 1).
+   *  Seed = base XOR mix(phase); phase 0 leaves the base seed untouched, so output is
+   *  byte-identical to the pre-H1 behaviour. */
+  function makeRng(styleId, w, h, phase) {
     let a = (hashStr(styleId) ^ Math.imul((w * h) >>> 0, 0x9e3779b1)) >>> 0;
+    if (phase) a = (a ^ Math.imul(phase >>> 0, 0x85ebca6b) ^ 0x27d4eb2f) >>> 0;
     return function () {
       a = (a + 0x6d2b79f5) >>> 0;
       let t = a;
@@ -232,6 +243,27 @@
   }
   /** Triangular noise in (-1, 1), roughly bell-shaped. */
   function tri(rng) { return rng() + rng() - 1; }
+
+  /** Living-grain drift for scan lines, in rows per phase step (sub-pixel). */
+  const SCAN_DRIFT = 0.25;
+  /**
+   * Scan-line multiplier for row y. Dark lines cover [0, lineT) of every `period` rows,
+   * shifted down by `offset` rows (may be fractional). A row partly covered gets a
+   * proportional darkening. offset 0 returns exactly `darkF` or 1 (pre-H1 output).
+   */
+  function scanFactor(y, period, lineT, offset, darkF) {
+    let cov;
+    if (offset === 0) {
+      cov = (y % period) < lineT ? 1 : 0;
+    } else {
+      let p = (y - offset) % period;
+      if (p < 0) p += period;
+      // overlap of [p, p+1) with [0, lineT) and with the next line [period, period+lineT)
+      cov = Math.max(0, Math.min(p + 1, lineT) - p) + Math.max(0, Math.min(p + 1, period + lineT) - Math.max(p, period));
+      cov = Math.min(1, cov);
+    }
+    return cov === 0 ? 1 : cov === 1 ? darkF : 1 - (1 - darkF) * cov;
+  }
 
   function scaleOf(w, h) { return Math.max(w, h) / 800; }
   function luma(r, g, b) { return (77 * r + 150 * g + 29 * b) >> 8; }
@@ -453,7 +485,7 @@
     const m = mapping.digicam(p);
     return withMats((track) => {
       const { w, h, px } = readRGBA(cv, imageData, track);
-      const rng = makeRng('digicam', w, h);
+      const rng = makeRng('digicam', w, h, p.phase);
       const lr = lut((t) => t * 1.10 + 0.04), lg = lut((t) => t * 1.05 + 0.025), lb = lut((t) => t * 0.94 + 0.012);
       const hl = new Uint8ClampedArray(px.length);
       const thr = m.threshold, span = 255 - thr;
@@ -535,7 +567,7 @@
       const small = resizeMat(cv, src, sw, sh, K(cv, 'INTER_AREA'), track);
       const soft = gaussMat(cv, small, 0.7, track);
       const spx = pixelsOf(soft);
-      const W = m.wash, rng = makeRng('webcam', w, h);
+      const W = m.wash, rng = makeRng('webcam', w, h, phaseOf(params && params.phase));
       const lift = 10 + 60 * W, top = 250 - 30 * W, sat = 0.9 - 0.55 * W;
       const tone = lut((t) => (lift + Math.pow(t, 0.95) * (top - lift)) / 255);
       const tg = 3 + 5 * W, tb = 6 + 10 * W;
@@ -591,7 +623,9 @@
     const m = mapping.glitch(normParams(params));
     return withMats((track) => {
       const { w, h, px } = readRGBA(cv, imageData, track);
-      const S = scaleOf(w, h), rng = makeRng('glitch', w, h);
+      const ph = phaseOf(params && params.phase);
+      const S = scaleOf(w, h), rng = makeRng('glitch', w, h, ph);
+      const scanOff = ph * SCAN_DRIFT;
       const s = Math.round(m.shift * w);
       const rowOff = new Int32Array(h), rowRot = new Uint8Array(h);
       for (let k = 0; k < m.bands; k++) {
@@ -606,7 +640,7 @@
       const wm = w - 1;
       for (let y = 0; y < h; y++) {
         const o = rowOff[y], row = y * w;
-        const f = (y % period) < lineT ? 1 - m.scan : 1;
+        const f = scanFactor(y, period, lineT, scanOff, 1 - m.scan);
         for (let x = 0; x < w; x++) {
           const xr = clamp(x + s + o, 0, wm), xg = clamp(x + o, 0, wm), xb = clamp(x - s + o, 0, wm);
           let r = px[(row + xr) * 4], g = px[(row + xg) * 4 + 1], b = px[(row + xb) * 4 + 2];
@@ -725,7 +759,7 @@
     const m = mapping.sepia(normParams(params));
     return withMats((track) => {
       const { src, w, h } = readRGBA(cv, imageData, track);
-      const S = scaleOf(w, h), rng = makeRng('sepia', w, h);
+      const S = scaleOf(w, h), rng = makeRng('sepia', w, h, phaseOf(params && params.phase));
       const px = pixelsOf(gaussMat(cv, src, Math.max(0.5, (0.5 + 0.8 * m.age) * S), track));
       const stops = [[20, 12, 6], [150, 108, 66], [250, 238, 212]];
       const map = [0, 1, 2].map((c) => lut((t) => {
@@ -795,14 +829,18 @@
     const m = mapping.vhs(normParams(params));
     return withMats((track) => {
       const { src, w, h } = readRGBA(cv, imageData, track);
-      const S = scaleOf(w, h), rng = makeRng('vhs', w, h);
+      const ph = phaseOf(params && params.phase);
+      const S = scaleOf(w, h), rng = makeRng('vhs', w, h, ph);
+      const scanOff = ph * SCAN_DRIFT;
       const N = m.noise, B = m.bleed;
       const chroma = pixelsOf(horizBlur(cv, src, (2 + 26 * B) * S, track));
       const lum = pixelsOf(horizBlur(cv, src, Math.max(3, 2.2 * S), track));
       const cShift = Math.round((1 + 5 * B) * S), csat = 1.1 + 0.2 * B;
       const amp = 4 + 26 * N, band = 0.3 + 0.7 * N;
       const rowOff = new Int32Array(h), rowBoost = new Float32Array(h);
-      const yc = h * (0.78 + rng() * 0.12), half = Math.max(2, h * (0.015 + 0.015 * N));
+      let u = rng();
+      if (ph) u = (((makeRng('vhs', w, h, 0)() - ph * 0.004) % 1) + 1) % 1; // band rolls ~0.5% of height per frame
+      const yc = h * (0.78 + u * 0.12), half = Math.max(2, h * (0.015 + 0.015 * N));
       for (let y = Math.max(0, Math.floor(yc - half)); y < Math.min(h, Math.ceil(yc + half)); y++) {
         const e = 1 - Math.abs(y - yc) / half;
         rowOff[y] = Math.round((rng() - 0.5) * w * 0.07 * band * e);
@@ -814,7 +852,7 @@
       const wm = w - 1;
       for (let y = 0; y < h; y++) {
         const off = rowOff[y], boost = rowBoost[y], row = y * w;
-        const lineF = (y % period) < lineT ? 0.88 : 1;
+        const lineF = scanFactor(y, period, lineT, scanOff, 0.88);
         for (let x = 0; x < w; x++) {
           const il = (row + clamp(x + off, 0, wm)) * 4;
           const ic = (row + clamp(x - cShift + off, 0, wm)) * 4;
@@ -903,10 +941,13 @@
       const out = new Uint8ClampedArray(w * h * 4);
       // Live speed: cos and pow come from tables instead of per-pixel calls.
       // cosU[x+y] = 0.25 cos(2pi (x+y)/(c sqrt2)); cosV[y-x+w-1] likewise for (y-x).
+      // Living grain: the screen drifts by sub-pixel amounts per phase step (0 at phase 0).
+      const ph = phaseOf(params && params.phase);
+      const du = ph ? ph * 0.37 : 0, dv = ph ? ph * 0.23 : 0;
       const cosU = new Float32Array(w + h), cosV = new Float32Array(w + h);
       for (let k = 0; k < w + h; k++) {
-        cosU[k] = 0.25 * Math.cos(k * R2 * fq);
-        cosV[k] = 0.25 * Math.cos((k - (w - 1)) * R2 * fq);
+        cosU[k] = 0.25 * Math.cos((k * R2 + du) * fq);
+        cosV[k] = 0.25 * Math.cos(((k - (w - 1)) * R2 + dv) * fq);
       }
       const dlut = new Float32Array(256);   // grey value -> ink darkness after gamma
       for (let g = 0; g < 256; g++) dlut[g] = Math.pow(clamp((1 - g / 255 - 0.06) / 0.94, 0, 1), m.gamma);
@@ -944,7 +985,7 @@
       const curve = lut((t) => ((sg(t) - lo) / (hi - lo) - 0.04) / 0.96);
       let grain = null;
       if (m.grain > 0) {
-        const rng = makeRng('noir', w, h);
+        const rng = makeRng('noir', w, h, phaseOf(params && params.phase));
         const buf = new Uint8Array(w * h);
         for (let i = 0; i < buf.length; i++) buf[i] = 128 + Math.round(tri(rng) * 60 * m.grain);
         const nm = track(cv.matFromArray(h, w, cv.CV_8UC1, buf));
@@ -960,6 +1001,275 @@
           const i = j * 4;
           out[i] = v; out[i + 1] = v; out[i + 2] = v;
         }
+      }
+      return finish(out, w, h);
+    });
+  }
+
+  // ======================================================================
+  // Wave H1: Draft pack (contract docs/handoffs/H-contract.md §1a)
+  // Black/white or two-colour drawings. All sizes in 800-px units x S.
+  // ======================================================================
+
+  Object.assign(mapping, {
+    blueprint(p) {
+      return {
+        block: lerp100(p.detail, 31, 7),          // Detail: adaptive-threshold block (smaller = finer)
+        C: lerp100(p.detail, 14, 4),              // Detail: lower C = more pixels become lines
+        t1: lerp100(p.detail, 140, 30),           // Detail: Canny low threshold (t2 = 2.5 t1)
+        gridOn: p.contrast > 0,                   // Grid 0 = no grid
+        spacing: lerp100(p.contrast, 80, 12),     // Grid: line spacing, denser when higher
+      };
+    },
+    linework(p) {
+      return {
+        t1: lerp100(p.detail, 120, 25),           // Detail: Canny low threshold
+        minLen: lerp100(p.detail, 140, 14),       // Detail: shortest kept contour (points)
+        weight: lerp100(p.contrast, 1.2, 5),      // Weight: outer contour thickness
+        sigmaColor: 60,
+      };
+    },
+    crosshatch(p) {
+      return {
+        spacing: lerp100(p.detail, 14, 5),        // Density: hatch spacing (tighter when higher)
+        alpha: lerp100(p.contrast, 0.7, 1.9),     // Contrast: tone stretch
+      };
+    },
+    stipple(p) {
+      return {
+        cell: lerp100(p.detail, 10, 3.2),         // Dots: jittered-grid cell (smaller = more dots)
+        gain: lerp100(p.contrast, 1, 10),         // Contrast: sigmoid gain on darkness
+      };
+    },
+  });
+
+  /** Normalised sigmoid S-curve on 0..1 with gain g (g -> 0 is nearly linear). */
+  function sCurve(g) {
+    const sg = (t) => 1 / (1 + Math.exp(-g * (t - 0.5)));
+    const lo = sg(0), hi = sg(1);
+    return (t) => (sg(t) - lo) / (hi - lo);
+  }
+
+  /* Blueprint — cyanotype drafting sheet.
+   * Recipe: grey -> medianBlur 5 -> adaptiveThreshold (MEAN_C, BINARY_INV; dark detail
+   *   becomes line) at 55 % weight, max'd with Canny edges at 100 % -> slight Gaussian
+   *   (ink bleed) -> light linework (232,242,250) on Prussian blue (18,56,104) with
+   *   low-frequency paper mottling (seeded small noise, resize INTER_LINEAR up) and fine
+   *   grain -> optional faint drafting grid (minor lines, every 5th major).
+   * Detail (detail): block 31..7 px, C 14..4, Canny t1 140..30.
+   * Grid (contrast): 0 = no grid; otherwise spacing 80..12 px per 800 px.
+   */
+  function blueprint(cv, imageData, params) {
+    const m = mapping.blueprint(normParams(params));
+    return withMats((track) => {
+      const w = imageData.width, h = imageData.height, S = scaleOf(w, h);
+      const gray = toGray(cv, imageData, track);
+      const smooth = track(new cv.Mat());
+      cv.medianBlur(gray, smooth, 5);
+      const fill = track(new cv.Mat());
+      cv.adaptiveThreshold(smooth, fill, 255, cv.ADAPTIVE_THRESH_MEAN_C, K(cv, 'THRESH_BINARY_INV'),
+        odd(Math.max(3, m.block * Math.max(1, S)), 3), m.C);
+      const edges = track(new cv.Mat());
+      cv.Canny(smooth, edges, m.t1, 2.5 * m.t1, 3, false);
+      const fp = pixelsOf(fill), ep = pixelsOf(edges);
+      const lines = new Uint8Array(w * h);
+      for (let j = 0; j < lines.length; j++) lines[j] = Math.max(ep[j], fp[j] * 0.55);
+      const soft = pixelsOf(gaussMat(cv, track(cv.matFromArray(h, w, cv.CV_8UC1, lines)),
+        Math.max(0.5, 0.6 * S), track));
+      // Paper mottling: a coarse seeded noise field, smoothly enlarged.
+      const rng = makeRng('blueprint', w, h);
+      const mw = Math.max(2, Math.round(w / (40 * S))), mh = Math.max(2, Math.round(h / (40 * S)));
+      const coarse = new Uint8Array(mw * mh);
+      for (let j = 0; j < coarse.length; j++) coarse[j] = 128 + Math.round(tri(rng) * 100);
+      const mott = pixelsOf(resizeMat(cv, track(cv.matFromArray(mh, mw, cv.CV_8UC1, coarse)), w, h,
+        K(cv, 'INTER_LINEAR'), track));
+      // Grid flags per column/row: 0 none, 1 minor, 2 major.
+      const gx = new Uint8Array(w), gy = new Uint8Array(h);
+      if (m.gridOn) {
+        const sp = Math.max(4, m.spacing * S), half = Math.max(0.5, 0.45 * S);
+        const mark = (arr, n) => {
+          for (let x = 0; x < n; x++) {
+            const i = Math.round(x / sp);
+            if (Math.abs(x - i * sp) < half) arr[x] = i % 5 === 0 ? 2 : 1;
+          }
+        };
+        mark(gx, w); mark(gy, h);
+      }
+      const base = [18, 56, 104], ink = [232, 242, 250], gridA = [0, 0.14, 0.26];
+      const out = new Uint8ClampedArray(w * h * 4);
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const j = y * w + x, i = j * 4;
+          const mo = 1 + (mott[j] - 128) / 128 * 0.15;
+          const g = gridA[Math.max(gx[x], gy[y])];
+          const a = Math.max(soft[j] / 255 * 0.95, g);
+          const n = tri(rng) * 4;
+          for (let c = 0; c < 3; c++) out[i + c] = base[c] * mo + (ink[c] - base[c] * mo) * a + n;
+        }
+      }
+      return finish(out, w, h);
+    });
+  }
+
+  /* Linework — architectural contour isolation.
+   * Recipe: grey -> bilateralFilter (d 5, sigmaColor 60) -> Canny -> dilate 2x2 (closes
+   *   1-px gaps) -> (a) findContours RETR_LIST: every contour at least minLen points
+   *   long is drawn thin; (b) close the edge map (dilate + erode, kernel ~7 px per
+   *   800 px) -> findContours RETR_EXTERNAL: outer silhouettes drawn thick on top.
+   *   Black on white, drawn with drawContours (LINE_AA).
+   * Detail (detail): Canny t1 120..25, shortest kept contour 140..14 points per 800 px.
+   * Weight (contrast): outer thickness 1.2..5 px per 800 px; inner = 40 % of outer (>= 1).
+   */
+  function linework(cv, imageData, params) {
+    const m = mapping.linework(normParams(params));
+    return withMats((track) => {
+      const w = imageData.width, h = imageData.height, S = scaleOf(w, h);
+      const gray = toGray(cv, imageData, track);
+      const smooth = track(new cv.Mat());
+      cv.bilateralFilter(gray, smooth, 5, m.sigmaColor, 5, cv.BORDER_DEFAULT);
+      const edges = track(new cv.Mat());
+      cv.Canny(smooth, edges, m.t1, 2.5 * m.t1, 3, false);
+      const k2 = track(cv.Mat.ones(2, 2, cv.CV_8U));
+      const joined = track(new cv.Mat());
+      cv.dilate(edges, joined, k2);
+      const kc = odd(7 * S, 3);
+      const kClose = track(cv.Mat.ones(kc, kc, cv.CV_8U));
+      const grown = track(new cv.Mat());
+      cv.dilate(joined, grown, kClose);
+      const closed = track(new cv.Mat());
+      cv.erode(grown, closed, kClose);
+      // White canvas: zeros -> bitwise_not.
+      const black = track(cv.Mat.zeros(h, w, cv.CV_8UC1));
+      const canvas = track(new cv.Mat());
+      cv.bitwise_not(black, canvas);
+      const ink = [0, 0, 0, 0], aa = K(cv, 'LINE_AA');
+      const outerT = Math.max(1, Math.round(m.weight * S));
+      const innerT = Math.max(1, Math.round(outerT * 0.4));
+      const minPts = m.minLen * S;
+      const drawLong = (src, mode, minLen, thickness) => {
+        const contours = track(new cv.MatVector());
+        const hier = track(new cv.Mat());
+        cv.findContours(src, contours, hier, K(cv, mode), K(cv, 'CHAIN_APPROX_NONE'));
+        const n = contours.size();
+        for (let i = 0; i < n; i++) {
+          const c = contours.get(i);          // a new Mat header: delete it right away
+          let len;
+          try { len = c.rows; } finally { c.delete(); }
+          if (len >= minLen) cv.drawContours(canvas, contours, i, ink, thickness, aa);
+        }
+      };
+      drawLong(joined, 'RETR_LIST', minPts, innerT);
+      drawLong(closed, 'RETR_EXTERNAL', minPts * 2, outerT);
+      const cp = pixelsOf(canvas);
+      const out = new Uint8ClampedArray(w * h * 4);
+      for (let j = 0; j < cp.length; j++) { const i = j * 4; out[i] = out[i + 1] = out[i + 2] = cp[j]; }
+      return finish(out, w, h);
+    });
+  }
+
+  /* Crosshatch — pen hatching.
+   * Recipe: grey -> Gaussian -> darkness t, contrast-stretched -> four tone bands; each
+   *   band adds one hatch direction: 0 deg (t > 0.26), 45 (0.45), 90 (0.62), 135 (0.80),
+   *   with soft band edges. Every hatch line gets a seeded offset (+-25 % of spacing).
+   *   Anti-aliased lines, plus Canny outlines (40/120) at 80 %. Ink (30,30,38) on
+   *   paper (250,248,242).
+   * Density (detail): spacing 14..5 px per 800 px.  Contrast (contrast): stretch 0.7..1.9.
+   */
+  function crosshatch(cv, imageData, params) {
+    const m = mapping.crosshatch(normParams(params));
+    return withMats((track) => {
+      const w = imageData.width, h = imageData.height, S = scaleOf(w, h);
+      const gray = toGray(cv, imageData, track);
+      const blur = gaussMat(cv, gray, Math.max(0.8, S), track);
+      const edges = track(new cv.Mat());
+      cv.Canny(blur, edges, 40, 120, 3, false);
+      const gp = pixelsOf(blur), ep = pixelsOf(edges);
+      const sp = Math.max(3, m.spacing * S), hw = Math.max(0.4, 0.45 * S);
+      const R2 = Math.SQRT1_2, rng = makeRng('crosshatch', w, h);
+      const nLines = Math.ceil((w + h) / sp) + 4;
+      const jit = [0, 1, 2, 3].map(() => {
+        const a = new Float32Array(nLines);
+        for (let k = 0; k < nLines; k++) a[k] = (rng() - 0.5) * 0.5 * sp;
+        return a;
+      });
+      const thr = [0.26, 0.45, 0.62, 0.8];
+      const tone = new Float32Array(256);
+      for (let g = 0; g < 256; g++) tone[g] = clamp((1 - g / 255 - 0.5) * m.alpha + 0.5, 0, 1);
+      const lineA = (coord, dir) => {
+        const k = Math.floor(coord / sp);
+        const d = Math.abs(coord - k * sp - sp / 2 - jit[dir][k]);
+        return clamp(hw - d + 0.5, 0, 1);
+      };
+      const paper = [250, 248, 242], inkC = [30, 30, 38];
+      const out = new Uint8ClampedArray(w * h * 4);
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const j = y * w + x, t = tone[gp[j]];
+          let a = 0;
+          for (let dir = 0; dir < 4; dir++) {
+            const wgt = clamp((t - thr[dir]) * 10, 0, 1);
+            if (wgt === 0) break;              // bands are cumulative
+            const coord = dir === 0 ? y : dir === 2 ? x : dir === 1 ? (x + y) * R2 : (x - y + h) * R2;
+            a = Math.max(a, lineA(coord, dir) * wgt);
+          }
+          if (ep[j]) a = Math.max(a, 0.8);
+          const i = j * 4;
+          for (let c = 0; c < 3; c++) out[i + c] = paper[c] + (inkC[c] - paper[c]) * a;
+        }
+      }
+      return finish(out, w, h);
+    });
+  }
+
+  /* Stipple — dot drawing.
+   * Recipe: grey -> wideBlur (sigma = cell/2) = local darkness -> sigmoid contrast ->
+   *   jittered grid: each cell has a seeded point; a dot is placed with probability =
+   *   darkness, radius 0.30..0.60 of the cell growing with darkness (+-15 % seeded),
+   *   anti-aliased. Black dots (20,20,25) on paper (250,247,240). Exactly four random
+   *   numbers per cell, so the pattern stays put while sliders move.
+   *   Living grain: params.phase reseeds the dots.
+   * Dots (detail): cell 10..3.2 px per 800 px.  Contrast (contrast): sigmoid gain 1..10.
+   */
+  function stipple(cv, imageData, params) {
+    const m = mapping.stipple(normParams(params));
+    return withMats((track) => {
+      const w = imageData.width, h = imageData.height, S = scaleOf(w, h);
+      const gray = toGray(cv, imageData, track);
+      const cs = Math.max(2.2, m.cell * S);
+      const gp = pixelsOf(wideBlur(cv, gray, Math.max(0.8, cs / 2), track));
+      const curve = sCurve(m.gain);
+      const dark = new Float32Array(256);
+      for (let g = 0; g < 256; g++) dark[g] = clamp(curve(1 - g / 255), 0, 1);
+      const rng = makeRng('stipple', w, h, phaseOf(params && params.phase));
+      const ink = new Float32Array(w * h);
+      const cols = Math.ceil(w / cs), rows = Math.ceil(h / cs);
+      for (let cy = 0; cy < rows; cy++) {
+        for (let cx = 0; cx < cols; cx++) {
+          const jx = rng(), jy = rng(), pick = rng(), size = rng();
+          const px = (cx + 0.1 + 0.8 * jx) * cs, py = (cy + 0.1 + 0.8 * jy) * cs;
+          if (px >= w || py >= h) continue;
+          const d = dark[gp[(py | 0) * w + (px | 0)]];
+          if (pick >= d) continue;
+          const r = Math.max(0.6, cs * (0.3 + 0.3 * d) * (0.85 + 0.3 * size));
+          const x0 = Math.max(0, Math.floor(px - r - 1)), x1 = Math.min(w - 1, Math.ceil(px + r + 1));
+          const y0 = Math.max(0, Math.floor(py - r - 1)), y1 = Math.min(h - 1, Math.ceil(py + r + 1));
+          for (let y = y0; y <= y1; y++) {
+            for (let x = x0; x <= x1; x++) {
+              const dist = Math.hypot(x + 0.5 - px, y + 0.5 - py);
+              const a = clamp(r - dist + 0.5, 0, 1);
+              const j = y * w + x;
+              if (a > ink[j]) ink[j] = a;
+            }
+          }
+        }
+      }
+      const paper = [250, 247, 240], inkC = [20, 20, 25];
+      const out = new Uint8ClampedArray(w * h * 4);
+      for (let j = 0; j < ink.length; j++) {
+        const a = ink[j], i = j * 4;
+        out[i] = paper[0] + (inkC[0] - paper[0]) * a;
+        out[i + 1] = paper[1] + (inkC[1] - paper[1]) * a;
+        out[i + 2] = paper[2] + (inkC[2] - paper[2]) * a;
       }
       return finish(out, w, h);
     });
@@ -1042,6 +1352,8 @@
     digicam, flash, webcam, glow, glitch, crossprocess,
     polaroid, sepia, vhs, pixel, halftone, noir,
   });
+  // Wave H1: Draft pack.
+  Object.assign(root.STYLES, { blueprint, linework, crosshatch, stipple });
   // Wave G: layer stacks (worker calls self.applyStack for 'renderStack').
   root.applyStack = applyStack;
   // Not part of the contract; exposed for tests and the design docs.

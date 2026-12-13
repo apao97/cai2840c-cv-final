@@ -1,4 +1,5 @@
-# OpenCV.js is downloaded at build time by scripts/fetch-opencv.sh (never committed)
+# OpenCV.js and the ONNX models are downloaded at build time by scripts/fetch-opencv.sh
+# and scripts/fetch-models.sh (never committed)
 vendor/
 # Test tooling
 node_modules/

@@ -20,8 +20,8 @@ test('one filter: tapping a chip SWAPS it (no add); Add Filter stacks; pills, na
   await expect(ann(page)).toHaveText('Glow added. 2 of 3 filters.');
   expect(await pills(page), 'Live tray: filter 1 → top, left to right').toEqual(['VHS', 'Glow']);
   await expect(pillSel(page, 'Glow')).toBeFocused();
-  // BUG G-03 (low): Chrome computes "Glow , filter …" (stray space before the comma); accept both until fixed.
-  await expect(pillSel(page, 'Glow')).toHaveAccessibleName(/^Glow ?, filter 2 of 2, strength 100 %$/);
+  // G-03 fixed (one visually hidden name span): exact name.
+  await expect(pillSel(page, 'Glow')).toHaveAccessibleName('Glow, filter 2 of 2, strength 100 %');
   await expect(pillSel(page, 'Glow')).toHaveAttribute('aria-pressed', 'true');
   // actions only on the selected pill; only valid moves; Remove only with ≥ 2 filters
   await expect(page.locator('.layer-pill:not(.is-selected) .layer-pill__actions')).toBeHidden();
@@ -145,7 +145,7 @@ test('shutter with 2 filters → Studio → Save: dated "Pencil + Glow photo" ti
   await goLive(page);
   await addFilter(page, 'glow', 'y2k');
   await setSlider(page, 'strength', 70);
-  await expect(pillSel(page, 'Glow')).toHaveAccessibleName(/^Glow ?, filter 2 of 2, strength 70 %$/);
+  await expect(pillSel(page, 'Glow')).toHaveAccessibleName('Glow, filter 2 of 2, strength 70 %');
   await expect(page.locator('#strength')).toHaveAttribute('aria-valuetext', 'Glow strength 70 percent');
   await page.locator('#shutter').click();
   await expect(page.locator('#studio')).toBeVisible();

@@ -172,19 +172,19 @@ export const MAX_LAYERS = 3;
  * `[{style, params, strength}]`; throws a developer TypeError on bad input.
  * `strength` defaults to 100 when omitted; `params` defaults to {}.
  */
-function cleanLayers(layers) {
+function cleanLayers(layers, where = 'saveSketch') {
   if (!Array.isArray(layers) || layers.length < 1 || layers.length > MAX_LAYERS) {
-    throw new TypeError(`saveSketch: layers must be an array of 1–${MAX_LAYERS} layers`);
+    throw new TypeError(`${where}: layers must be an array of 1–${MAX_LAYERS} layers`);
   }
   return layers.map((l, i) => {
-    if (!l || typeof l !== 'object' || Array.isArray(l)) throw new TypeError(`saveSketch: layers[${i}] must be an object`);
-    if (typeof l.style !== 'string' || !l.style) throw new TypeError(`saveSketch: layers[${i}].style must be a non-empty string`);
+    if (!l || typeof l !== 'object' || Array.isArray(l)) throw new TypeError(`${where}: layers[${i}] must be an object`);
+    if (typeof l.style !== 'string' || !l.style) throw new TypeError(`${where}: layers[${i}].style must be a non-empty string`);
     const strength = l.strength === undefined ? 100 : l.strength;
     if (typeof strength !== 'number' || !Number.isFinite(strength) || strength < 0 || strength > 100) {
-      throw new TypeError(`saveSketch: layers[${i}].strength must be a number from 0 to 100`);
+      throw new TypeError(`${where}: layers[${i}].strength must be a number from 0 to 100`);
     }
     if (l.params != null && (typeof l.params !== 'object' || Array.isArray(l.params))) {
-      throw new TypeError(`saveSketch: layers[${i}].params must be an object`);
+      throw new TypeError(`${where}: layers[${i}].params must be an object`);
     }
     return { style: l.style, params: { ...(l.params || {}) }, strength };
   });
@@ -199,6 +199,40 @@ export function layersOf(meta) {
   return [{ style: meta ? meta.style : '', params: { ...((meta && meta.params) || {}) }, strength: 100 }];
 }
 
+export const MAX_PALETTE = 8;
+export const MAX_RECIPES = 50;
+const RECIPES_KEY = 'recipes';
+
+function isPlainObject(v) {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return false;
+  const proto = Object.getPrototypeOf(v);
+  return proto === Object.prototype || proto === null;
+}
+
+/**
+ * Light validation of a Scene (Wave H, architecture §3). Full validation lives in src/scene.js.
+ * Returns a structured-clone copy WITHOUT `view` (X-ray is never saved). Throws TypeError.
+ */
+function cleanScene(scene, where) {
+  if (!isPlainObject(scene)) throw new TypeError(`${where}: scene must be a plain object`);
+  let copy;
+  try { copy = structuredClone(scene); } catch (_) { throw new TypeError(`${where}: scene must contain only plain data`); }
+  delete copy.view;
+  if (copy.layers !== undefined) cleanLayers(copy.layers, where);   // throws on bad layers
+  return copy;
+}
+
+/** Up to 8 '#rrggbb' strings, or a TypeError. */
+function cleanPalette(palette) {
+  if (!Array.isArray(palette) || palette.length > MAX_PALETTE) {
+    throw new TypeError(`saveSketch: palette must be an array of at most ${MAX_PALETTE} colours`);
+  }
+  palette.forEach((c, i) => {
+    if (typeof c !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(c)) throw new TypeError(`saveSketch: palette[${i}] must be '#rrggbb'`);
+  });
+  return palette.slice();
+}
+
 /**
  * Save one sketch atomically: metadata + 3 image Blobs + history row, in ONE readwrite tx.
  * `style` is any style id string, stored as-is with no allow-list (the catalog lives in src/style-catalog.js, not here).
@@ -206,6 +240,8 @@ export function layersOf(meta) {
  * `layers` is optional (Wave G): the full filter stack, 1–3 `{style, params, strength}`, bottom to top.
  *   When given, the record's `style`/`params` are taken from the TOP layer (last item) so older code
  *   keeps working. Records saved without `layers` simply have no `layers` field (see layersOf()).
+ * Wave H: optional `scene` (plain object, stored minus `view`; `layers` = scene.layers) and
+ *   optional `palette` (≤ 8 '#rrggbb' strings). Boomerang/speed clips are ordinary video saves.
  * Videos (Wave G §8): pass `mediaType: 'video'`, a `video` Blob, a JPEG `thumb` Blob, `durationMs`
  *   and `mimeType` (defaults to video.type); `original`/`sketch` are not needed. Stored as images
  *   kinds 'video' + 'thumb'; the record gets mediaType/durationMs/mimeType. Absent mediaType = image.
@@ -213,7 +249,7 @@ export function layersOf(meta) {
  */
 export async function saveSketch({
   original, sketch, thumb, style, params, width, height, opencvVersion, title, layers,
-  mediaType, video, durationMs, mimeType,
+  mediaType, video, durationMs, mimeType, scene, palette,
 }) {
   if (mediaType !== undefined && mediaType !== null && mediaType !== 'image' && mediaType !== 'video') {
     throw new TypeError(`saveSketch: mediaType must be 'image' or 'video'`);
@@ -231,7 +267,13 @@ export async function saveSketch({
     videoType = (typeof mimeType === 'string' && mimeType) || video.type;
     if (!videoType || !/^video\//.test(videoType)) throw new TypeError('saveSketch: mimeType must be a video/* type for a video');
   }
-  const stack = layers === undefined || layers === null ? null : cleanLayers(layers);   // throws TypeError before any tx
+  // All validation below throws a TypeError BEFORE any transaction opens.
+  const savedScene = scene === undefined || scene === null ? null : cleanScene(scene, 'saveSketch');
+  const savedPalette = palette === undefined || palette === null ? null : cleanPalette(palette);
+  // `layers` is always the bottom (background) stack: scene.layers wins over a separate `layers` argument.
+  const layerSource = savedScene && savedScene.layers !== undefined ? savedScene.layers : layers;
+  const stack = layerSource === undefined || layerSource === null ? null : cleanLayers(layerSource);
+  if (savedScene && savedScene.layers === undefined && stack) savedScene.layers = stack.map((l) => ({ ...l, params: { ...l.params } }));
   const top = stack ? stack[stack.length - 1] : null;
   const now = new Date();
   const id = uuid();
@@ -247,6 +289,8 @@ export async function saveSketch({
     appVersion: APP_VERSION,
   };
   if (stack) meta.layers = stack;
+  if (savedScene) meta.scene = savedScene;
+  if (savedPalette) meta.palette = savedPalette;
   if (isVideo) { meta.mediaType = 'video'; meta.durationMs = Math.round(durationMs); meta.mimeType = videoType; }
   // Image records keep their old shape (no mediaType field): absent = image.
   const blobs = isVideo ? { video, thumb } : { original, sketch, thumb };
@@ -409,6 +453,73 @@ export async function* exportAll() {
     if (video) { item.video = video; item.videoExt = videoExtension(meta.mimeType || video.type); }
     yield item;
   }
+}
+
+/**
+ * The Scene of a saved record (Wave H). Records without `scene` become {layers: layersOf(meta)},
+ * which is a valid Scene with every feature off. Pure helper; does not touch the database.
+ */
+export function sceneOf(meta) {
+  if (meta && isPlainObject(meta.scene)) {
+    return meta.scene.layers ? meta.scene : { ...meta.scene, layers: layersOf(meta) };
+  }
+  return { layers: layersOf(meta) };
+}
+
+// ---------- Recipes (Wave H §3b): settings key 'recipes', newest first, max 50 ----------
+
+/** Saved recipes, newest first: [{id, name, created, scene}]. */
+export async function getRecipes() {
+  let list = [];
+  await withTx(['settings'], 'readonly', (tx) => {
+    const r = tx.objectStore('settings').get(RECIPES_KEY);
+    r.onsuccess = () => { list = r.result && Array.isArray(r.result.value) ? r.result.value : []; };
+  });
+  return list;
+}
+
+/**
+ * Add or replace (same id) a recipe and move it to the front. Keeps at most 50 (oldest dropped).
+ * recipe = {name, scene, id?, created?}; `view` is removed from the scene. Returns the stored recipe.
+ */
+export async function saveRecipe(recipe) {
+  if (!isPlainObject(recipe)) throw new TypeError('saveRecipe: recipe must be a plain object');
+  const name = typeof recipe.name === 'string' ? recipe.name.trim().slice(0, MAX_TITLE_LENGTH) : '';
+  if (!name) throw new TypeError('saveRecipe: name must be a non-empty string');
+  if (recipe.id !== undefined && (typeof recipe.id !== 'string' || !recipe.id)) throw new TypeError('saveRecipe: id must be a non-empty string');
+  if (recipe.created !== undefined && (typeof recipe.created !== 'string' || Number.isNaN(Date.parse(recipe.created)))) {
+    throw new TypeError('saveRecipe: created must be an ISO date string');
+  }
+  const sceneCopy = cleanScene(recipe.scene, 'saveRecipe');
+  if (!sceneCopy.layers) throw new TypeError('saveRecipe: scene.layers is required');
+  const stored = { id: recipe.id || uuid(), name, created: recipe.created || new Date().toISOString(), scene: sceneCopy };
+  await withTx(['settings'], 'readwrite', (tx) => {     // read-modify-write with IDB requests only
+    const store = tx.objectStore('settings');
+    const r = store.get(RECIPES_KEY);
+    r.onsuccess = () => {
+      const old = r.result && Array.isArray(r.result.value) ? r.result.value : [];
+      const next = [stored, ...old.filter((x) => x && x.id !== stored.id)].slice(0, MAX_RECIPES);
+      store.put({ key: RECIPES_KEY, value: next });
+    };
+  });
+  return stored;
+}
+
+/** Remove a recipe by id. Resolves true if one was removed. */
+export async function deleteRecipe(id) {
+  if (typeof id !== 'string' || !id) throw new TypeError('deleteRecipe: id must be a non-empty string');
+  let removed = false;
+  await withTx(['settings'], 'readwrite', (tx) => {
+    const store = tx.objectStore('settings');
+    const r = store.get(RECIPES_KEY);
+    r.onsuccess = () => {
+      const old = r.result && Array.isArray(r.result.value) ? r.result.value : [];
+      const next = old.filter((x) => x && x.id !== id);
+      removed = next.length !== old.length;
+      if (removed) store.put({ key: RECIPES_KEY, value: next });
+    };
+  });
+  return removed;
 }
 
 /** 'image' or 'video' for a saved record (records without mediaType are images). */

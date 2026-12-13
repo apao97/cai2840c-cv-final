@@ -607,6 +607,23 @@ dialog.clip-review
 
 Custom properties set by app.js through CSSOM (`el.style.setProperty`, CSP-safe): `--wipe`, `--wipe-x`, `--c` (palette chip), `--share`, `--c1/--c2/--c3` (look preview).
 
+### H.17 CP3 implementation notes (where `src/styles.css` §12e differs from the text above)
+- **Badge accessibility:** `.stage-badges` itself is **not** `aria-hidden`. Each plain badge carries `aria-hidden="true"`, and the X-ray badge (which has a button) does not. All badges live in the one container, so the 2-badge backstop (`:nth-child(n+3)`) covers them all. This replaces the "separate div" wording in H.4.
+- **Badge position in Live:** badges are absolutely positioned inside `.live__stage` (z 0, under the overlays), **not a grid row**. Their top sits below the top bar and the status row. The H.13 diagram's `badges` row is dropped.
+- **Wipe grip glyph:** two vertical bars, `#1d1d1f` on white (16.8:1), drawn with gradients on the range thumb. This replaces "◀▶" because a thumb pseudo-element can't hold triangles cleanly.
+- **Live phone grid** (also the fix for **BUG G-02**):
+  - 5 columns, `auto auto 1fr auto auto`.
+  - Rows: top bar · status · timer · camera (`minmax(0, 1fr)`) · sheet (**`minmax(0, auto)`**) · edit · bar · mode · bottom.
+  - The sheet only gets the height that is really left, and scrolls inside. It can no longer grow over Exit Live or above the viewport. Its cap is 100 % of its row with Adjust open, otherwise `min(100%, max(30dvh, 216px))`.
+  - An empty `.live__status` collapses to 0 px but stays in the accessibility tree.
+  - The shutter and Photo/Video span every camera column, so they stay centred even though the top-bar columns are uneven. Adjust and Lab share the shutter's row, at the left and right.
+- **Wide and short-landscape Live (O-G1):**
+  - The sheet column spans the **full height**, from the top bar to the bottom, with `contain: size`, so it never stretches rows.
+  - Photo/Video sits in the shutter row, at the left.
+  - In short landscape (≤ 520 px tall), each slider field is one row: label and value on the left, slider on the right. Helper lines become visually hidden but are still read through `aria-describedby`. Chips are 24 px swatches.
+  - Estimate: picker plus Strength, Detail and Contrast fit in about 366 px with no scrolling at 844 × 390. A style with a mode toggle (Ink, Digicam) still scrolls about 50 px.
+- **BUG G-03** (stray space in the pill name) is not fixed in CSS. Chrome adds a space between block-level grid items when it builds the accessible name, and grid items are always blockified, whatever `display` they are given. Markup fix proposed to web-platform-engineer: put `.layer-pill__pos` **inside** `.layer-pill__name`.
+
 ## 6. Fallbacks (mandatory)
 - `@supports not (backdrop-filter)` → glass at 0.92 alpha (light `#fff`, dark `#1c1c1e`), sheets fully opaque.
 - `prefers-reduced-transparency: reduce` → all glass becomes `--bg-solid`, backdrop blur removed, background blobs removed.

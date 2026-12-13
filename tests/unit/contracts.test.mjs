@@ -135,7 +135,8 @@ test('Repair panel has restart, storage, export and reset', () => {
 test('Netlify config: publish ".", fetch script build, pinned version; headers per contract', () => {
   const toml = read('netlify.toml').replace(/#.*$/gm, '');
   assert.match(toml, /publish = "\."/);
-  assert.match(toml, /command = "sh scripts\/fetch-opencv\.sh"/);
+  // Wave H (H-contract §2a): the build also fetches the two ONNX models.
+  assert.match(toml, /command = "sh scripts\/fetch-opencv\.sh && sh scripts\/fetch-models\.sh"/);
   assert.match(toml, /OPENCV_VERSION = "4\.13\.0"/);
   assert.doesNotMatch(toml, /functions|edge_functions/);
   const h = read('_headers');

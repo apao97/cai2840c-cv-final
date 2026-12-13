@@ -45,7 +45,8 @@ export async function setSlider(page, id, value) {
   }, value);
 }
 
-/** Wrap engine.render / renderStack (non-live) in the page so tests can wait until no render is in flight. */
+/** Wrap engine.render / renderStack / renderScene (non-live) in the page so tests can wait until no render is
+ * in flight. Key = "style@strength|…" bottom → top, plus "#edges"/"#luma" (X-ray) and "#grain" (Living grain). */
 export async function trackRenders(page) {
   await page.evaluate(() => {
     const { engine } = globalThis.__sketchStudio;
@@ -54,18 +55,22 @@ export async function trackRenders(page) {
     const wrap = (name, keyOf) => {
       const orig = engine[name].bind(engine);
       engine[name] = (a, b, c, d) => {
-        const opts = name === 'render' ? d : c;
+        const opts = name === 'render' ? d : c;                 // render(style, params, img, opts); others (x, img, opts)
         if (opts && opts.live) return orig(a, b, c, d);        // live frames are not tracked
         const q = globalThis.__qa; q.pending++;
         const p = orig(a, b, c, d);
-        p.then((out) => { q.last = { key: keyOf(a, b), w: out.width, h: out.height }; }, () => {})
+        p.then((res) => { const out = res && res.imageData ? res.imageData : res; q.last = { key: keyOf(a, b), w: out.width, h: out.height, extras: !!(res && res.extras) }; }, () => {})
           .finally(() => { q.pending--; q.done++; });
         return p;
       };
     };
     // key = "style@strength|style@strength…" bottom → top, same shape as the app's state.stack
     wrap('render', (style) => `${style}@100`);
-    wrap('renderStack', (layers) => layers.map((l) => `${l.style}@${l.strength ?? 100}`).join('|'));
+    const stackKey = (layers) => layers.map((l) => `${l.style}@${l.strength ?? 100}`).join('|');
+    wrap('renderStack', stackKey);
+    if (typeof engine.renderScene === 'function') {
+      wrap('renderScene', (sc) => stackKey(sc.layers) + (sc.view && sc.view !== 'final' ? `#${sc.view}` : '') + (sc.grain && sc.grain.living ? '#grain' : ''));
+    }
     engine.__qaWrapped = true;
   });
 }
@@ -73,7 +78,9 @@ export async function trackRenders(page) {
 export async function settle(page) {
   await expect.poll(() => page.evaluate(() => {
     const q = globalThis.__qa, s = globalThis.__sketchStudio.state;
-    const key = (s.stack || []).map((l) => `${l.style}@${l.strength}`).join('|');
+    const lab = s.lab || {};
+    const key = (s.stack || []).map((l) => `${l.style}@${l.strength}`).join('|')
+      + (lab.view && lab.view !== 'final' ? `#${lab.view}` : '') + (lab.grain && lab.grain.living ? '#grain' : '');
     return q.pending === 0 && q.last != null && (!s.photo || q.last.key === key);
   }), { timeout: 20_000 }).toBe(true);
   await expect(page.locator('#updating-chip')).toBeHidden();

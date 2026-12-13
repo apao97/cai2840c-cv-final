@@ -309,3 +309,87 @@ test('Wave G: canFit with a stubbed navigator.storage.estimate — fits, does no
     if (had) Object.defineProperty(globalThis.navigator, 'storage', had); else delete globalThis.navigator.storage;
   }
 });
+
+// ---------- Wave H (H-contract §3b, §4): scene, palette, recipes ----------
+const SC = (extra = {}) => ({ app: 'lenslab', v: 1, layers: [L('vhs', 70, { detail: 20, contrast: 30 }), L('glow', 100, { detail: 61, contrast: 39 })],
+  split: { on: false, subject: [], feather: 50 }, grain: { living: true }, view: 'edges', ...extra });
+
+test('Wave H: scene saved WITHOUT view (caller untouched); layers = scene.layers; style/params from its top; palette round-trips', async () => {
+  const scene = SC();
+  const id = await db.saveSketch({ ...blobs(), scene, palette: ['#112233', '#aabbcc'], width: 8, height: 8, title: 'VHS + Glow photo, 12 Dec 2026' });
+  assert.equal(scene.view, 'edges', 'caller object not changed');
+  const meta = await db.getSketch(id);
+  assert.equal('view' in meta.scene, false, 'X-ray is never stored');
+  assert.equal(meta.scene.grain.living, true);
+  assert.deepEqual(meta.layers.map((l) => [l.style, l.strength]), [['vhs', 70], ['glow', 100]]);
+  assert.equal(meta.style, 'glow');
+  assert.deepEqual(meta.params, { detail: 61, contrast: 39 });
+  assert.deepEqual(meta.palette, ['#112233', '#aabbcc']);
+  const [listed] = await db.listSketches();
+  assert.deepEqual(listed.scene, meta.scene);
+  const out = []; for await (const e of db.exportAll()) out.push(e);
+  assert.deepEqual(out[0].meta.palette, ['#112233', '#aabbcc']);
+  assert.equal('view' in out[0].meta.scene, false);
+  // scene.layers wins over a separate layers argument; a scene without layers takes them from `layers`
+  const id2 = await db.saveSketch({ ...blobs(), scene: SC(), layers: [L('noir', 10)], width: 8, height: 8 });
+  assert.equal((await db.getSketch(id2)).layers[0].style, 'vhs');
+  const id3 = await db.saveSketch({ ...blobs(), scene: { grain: { living: true } }, layers: [L('noir', 10)], width: 8, height: 8 });
+  assert.deepEqual((await db.getSketch(id3)).scene.layers.map((l) => l.style), ['noir']);
+  // video items take a scene too
+  const vid = await db.saveSketch({ mediaType: 'video', video: new Blob(['v'], { type: 'video/webm' }), thumb: blob('t', 'image/jpeg'), durationMs: 1200, scene: SC(), width: 8, height: 8 });
+  assert.equal('view' in (await db.getSketch(vid)).scene, false);
+});
+
+test('Wave H: sceneOf — stored scene, or {layers: layersOf} for older items (every feature off)', async () => {
+  const id = await db.saveSketch({ ...blobs(), style: 'charcoal', params: { detail: 61, contrast: 39 }, width: 8, height: 8 });
+  const meta = await db.getSketch(id);
+  assert.equal('scene' in meta, false);
+  assert.deepEqual(db.sceneOf(meta), { layers: [{ style: 'charcoal', params: { detail: 61, contrast: 39 }, strength: 100 }] });
+  const id2 = await db.saveSketch({ ...blobs(), scene: SC(), width: 8, height: 8 });
+  const m2 = await db.getSketch(id2);
+  assert.deepEqual(db.sceneOf(m2), m2.scene);
+});
+
+test('Wave H: bad scene / palette → TypeError, nothing written', async () => {
+  const bad = [{ scene: [1] }, { scene: 'x' }, { scene: { layers: [] } }, { scene: { layers: [L('a', 1), L('b', 1), L('c', 1), L('d', 1)] } },
+    { scene: { layers: [L('vhs', 100)], fn: () => 1 } }, { palette: 'red' }, { palette: ['red'] }, { palette: ['#12345'] },
+    { palette: Array.from({ length: 9 }, () => '#000000') }];
+  for (const b of bad) await assert.rejects(db.saveSketch({ ...blobs(), width: 8, height: 8, ...b }), { name: 'TypeError' }, JSON.stringify(Object.keys(b)));
+  assert.equal(await db.countSketches(), 0);
+  assert.equal(db.MAX_PALETTE, 8);
+  await db.saveSketch({ ...blobs(), width: 8, height: 8, palette: [] });
+  assert.equal(await db.countSketches(), 1, 'an empty palette is fine');
+});
+
+test('Wave H: recipes — newest first, view stripped, name trimmed/capped, replace by id moves to front, cap 50, delete, bad input', async () => {
+  assert.deepEqual(await db.getRecipes(), []);
+  assert.equal(db.MAX_RECIPES, 50);
+  const a = await db.saveRecipe({ name: '  Beach  ', scene: SC() });
+  assert.equal(a.name, 'Beach');
+  assert.equal(typeof a.id, 'string');
+  assert.ok(!Number.isNaN(Date.parse(a.created)));
+  assert.equal('view' in a.scene, false);
+  const b = await db.saveRecipe({ name: 'x'.repeat(200), scene: SC(), created: '2026-12-01T00:00:00Z' });
+  assert.equal(b.name.length, 120);
+  assert.deepEqual((await db.getRecipes()).map((r) => r.id), [b.id, a.id], 'newest first');
+  await db.saveRecipe({ id: a.id, name: 'Beach 2', scene: SC() });
+  const list = await db.getRecipes();
+  assert.deepEqual(list.map((r) => r.id), [a.id, b.id], 'replace by id moves it to the front');
+  assert.equal(list[0].name, 'Beach 2');
+  assert.equal(list.length, 2);
+  for (let i = 0; i < 55; i++) await db.saveRecipe({ name: 'r' + i, scene: SC() });
+  const capped = await db.getRecipes();
+  assert.equal(capped.length, 50, 'capped at 50');
+  assert.equal(capped[0].name, 'r54');
+  assert.equal(capped.some((r) => r.id === b.id), false, 'oldest dropped');
+  assert.equal(await db.deleteRecipe(capped[0].id), true);
+  assert.equal(await db.deleteRecipe('missing'), false);
+  assert.equal((await db.getRecipes()).length, 49);
+  const before = (await db.getRecipes()).length;
+  for (const bad of [{ name: '', scene: SC() }, { name: 'x', scene: 'nope' }, { name: 'x', scene: { grain: {} } }, { name: 'x' },
+    { name: 'x', scene: SC(), id: '' }, { name: 'x', scene: SC(), created: 'yesterday' }, { name: 'x', scene: { layers: [], view: 'edges' } }]) {
+    await assert.rejects(db.saveRecipe(bad), { name: 'TypeError' }, JSON.stringify(bad).slice(0, 60));
+  }
+  assert.equal((await db.getRecipes()).length, before, 'bad input changes nothing');
+  assert.ok(Array.isArray((await db.getSettings()).recipes), 'stored in the settings store under "recipes"');
+});

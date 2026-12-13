@@ -7,6 +7,16 @@
   Cache-Control: public, max-age=31536000, immutable
   X-Content-Type-Options: nosniff
 
+# Wave H ONNX models (fetched by scripts/fetch-models.sh; file names carry the model
+# version, so immutable caching is safe). The /vendor/* rule above already gives these
+# files the 1-year immutable Cache-Control and nosniff. They are deliberately NOT repeated
+# here: Netlify's docs don't say how overlapping rules merge, and a comma-joined duplicate
+# max-age may be treated as stale (RFC 9111 §4.2.1). Only the MIME type is added.
+# The licence texts are at /vendor/LICENSES-models.txt, outside this path on purpose, so
+# they are not forced to octet-stream and no second, overlapping Content-Type rule is needed.
+/vendor/models/*
+  Content-Type: application/octet-stream
+
 /*.wasm
   Content-Type: application/wasm
 
