@@ -124,8 +124,7 @@ test('Living grain note with no grain styles: "None of your filters use grain ri
 test('chip swap refreshes the stage like every other filter change (paper stage for drawings, grain note, X-ray label)', async ({ page }) => {
   // BUG H1-01 (web-platform-engineer): setLayerStyle() (src/app.js ~758) toggles .stage--photo itself with
   // the Wave G rule `noun !== 'sketch'` and never calls syncStageState(): a Draft "drawing" gets the photo
-  // stage, the Living-grain note goes stale, and the canvas name drops ", X-ray …". Remove test.fail when fixed.
-  test.fail(true, 'BUG H1-01: chip swap skips syncStageState()');
+  // stage, the Living-grain note goes stale, and the canvas name drops ", X-ray …". Fixed in CP4.
   await openApp(page);
   await upload(page);
   await settle(page);
@@ -348,7 +347,6 @@ test('detail Compare on a portrait photo: the whole handle range maps onto the i
   // BUG H1-02 (web-platform-engineer): the detail-sheet wipe spans the whole #detail-media box. On a
   // letterboxed portrait, 20 % puts the line LEFT of the image (all result shown, valuetext "20 percent
   // original") and 80 % puts it right of the image (all original). Only ~38–62 % changes the picture.
-  test.fail(true, 'BUG H1-02: detail Compare range covers the letterbox');
   await openApp(page);
   await page.locator('#file-input').setInputFiles({ name: 'portrait.png', mimeType: 'image/png', buffer: makePng(300, 600) });
   await settle(page);

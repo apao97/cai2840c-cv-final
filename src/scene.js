@@ -25,7 +25,7 @@ export const TRAIL_KINDS = Object.freeze(['ghost', 'neon', 'sketch']);
 export const OVERLAY_KINDS = Object.freeze(['starburst', 'pixel', 'frame', 'spotlight']);
 export const SIDES = Object.freeze(['background', 'person']);
 /** Styles with grain / noise / dots / scan lines that Living grain animates (H-contract §1b, flows §7.14). */
-export const GRAIN_STYLES = Object.freeze(['digicam', 'sepia', 'vhs', 'noir', 'glitch', 'halftone', 'webcam', 'stipple', 'polaroid']);
+export const GRAIN_STYLES = Object.freeze(['digicam', 'sepia', 'vhs', 'noir', 'glitch', 'halftone', 'webcam', 'stipple']);   // O-H1: Polaroid paper grain stays still
 
 /** Feature blocks with their defaults: every feature off (contract §0). */
 export const FEATURE_DEFAULTS = Object.freeze({

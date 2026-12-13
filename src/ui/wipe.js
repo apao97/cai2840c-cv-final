@@ -29,8 +29,9 @@ export function valueText(v) {
  * @param {() => boolean} [o.mirrored]   true when the canvas is shown mirrored (front camera)
  * @param {() => void} o.redraw          called when the split moves (caller re-composes)
  * @param {(open:boolean) => void} [o.onClose]  Esc on the handle
+ * @param {boolean} [o.fitImage]  cover only the picture inside the canvas, not the letterbox around it (H1-02)
  */
-export function createWipe({ stage, canvas, mirrored = () => false, redraw, onClose }) {
+export function createWipe({ stage, canvas, mirrored = () => false, redraw, onClose, fitImage = false }) {
   const root = document.createElement('div');
   root.className = 'wipe';
   root.hidden = true;
@@ -58,8 +59,23 @@ export function createWipe({ stage, canvas, mirrored = () => false, redraw, onCl
   let value = 50;
   let open = false;
 
+  /** fitImage: put the curtain box exactly over the drawn picture (object-fit: contain), in stage px. */
+  function fit() {
+    const cw = canvas.width, ch = canvas.height;
+    const r = canvas.getBoundingClientRect(), sr = stage.getBoundingClientRect();
+    if (!cw || !ch || !r.width || !r.height) { root.style.inset = '0'; return; }
+    const s = Math.min(r.width / cw, r.height / ch);
+    const w = cw * s, h = ch * s;
+    const left = r.left - sr.left - stage.clientLeft + (r.width - w) / 2;
+    const top = r.top - sr.top - stage.clientTop + (r.height - h) / 2;
+    root.style.inset = 'auto';
+    root.style.left = `${left}px`; root.style.top = `${top}px`;
+    root.style.width = `${w}px`; root.style.height = `${h}px`;
+  }
+
   function place() {
-    const w = stage.clientWidth;
+    if (fitImage) fit();
+    const w = fitImage ? root.getBoundingClientRect().width : stage.clientWidth;
     root.style.setProperty('--wipe', `${value}%`);
     root.style.setProperty('--wipe-x', `${Math.round((w - THUMB) * value / 100 + THUMB / 2)}px`);
     root.classList.toggle('is-edge-left', value < 12);      // original almost hidden → hide its tag
@@ -90,7 +106,7 @@ export function createWipe({ stage, canvas, mirrored = () => false, redraw, onCl
   function split() {
     const cw = canvas.width;
     const ch = canvas.height;
-    const sr = stage.getBoundingClientRect();
+    const sr = (fitImage ? root : stage).getBoundingClientRect();
     const r = canvas.getBoundingClientRect();
     if (!cw || !ch || !r.width || !r.height) return { x: Math.round(cw * value / 100), flip: mirrored() };
     const s = Math.min(r.width / cw, r.height / ch);                  // object-fit: contain (or plain)

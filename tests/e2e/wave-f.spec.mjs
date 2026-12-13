@@ -84,7 +84,7 @@ test('chips per group: catalog order, legend, hint line, mode toggle only where 
     await expect(page.locator(`#style-${first.id}`)).toBeChecked();
     await expect(page.locator('#style-hint')).toHaveText(first.hint);
     await expect(page.locator('#style-hint')).toHaveAttribute('aria-hidden', 'true');
-    await expect(page.locator('#stage')).toHaveClass(g.id === 'sketch' ? /^(?!.*stage--photo).*$/ : /stage--photo/);
+    await expect(page.locator('#stage')).toHaveClass(['sketch', 'draft'].includes(g.id) ? /^(?!.*stage--photo).*$/ : /stage--photo/);   // H: drawings keep paper
   }
   // modes: only ink and digicam
   for (const s of STYLES) {

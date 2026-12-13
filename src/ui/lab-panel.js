@@ -4,9 +4,12 @@
 // One Lab content block (div.lab-content) that lives either in the wide-screen section
 // (.lab-section, Studio side panel or the right-hand column in wide Live) or in the phone
 // half sheet (dialog.lab-sheet). The "Lab · n" buttons open the sheet on phones.
-// H1 rows: Looks › Living grain, X-ray. H2/H3 rows are added by later checkpoints (no dead switches).
+// H1 rows: Looks › Living grain, X-ray. H2 rows (ui/lab-h2.js): Motion › Ghost trails; People › Person &
+// background, Face sparkle — only when `o.models` is given. H3 rows come later (no dead switches).
 //
 // The panel never owns the scene: it reads `getLab()` and reports edits through `onChange(lab, what)`.
+
+import { createH2Rows } from './lab-h2.js';
 
 const COPY = {
   looks: 'Looks',
@@ -51,6 +54,7 @@ function h(tag, props = {}, ...kids) {
  * @param {() => boolean} o.isWide
  * @param {(open:boolean) => void} [o.onSectionToggle]   remember the section's open state
  * @param {() => void} [o.beforeSheetOpen]               e.g. close Adjust (never both open)
+ * @param {object} [o.models]  finder API for H2 rows: {status(name), ensure(name), cancel(name)}
  */
 export function createLabPanel(o) {
   const { section, sheet, buttons, getLab, onChange, announce, context, isWide } = o;
@@ -97,6 +101,8 @@ export function createLabPanel(o) {
   content.append(h('section', { class: 'lab__group', 'aria-labelledby': 'lab-looks-heading' },
     h('h3', { class: 'lab__heading', id: 'lab-looks-heading', text: COPY.looks }),
     h('ul', { class: 'lab__rows' }, grainRow, xrayRow)));
+  const h2 = o.models ? createH2Rows({ h, getLab, onChange, announce, context, models: o.models }) : null;
+  if (h2) content.append(...h2.groups);
 
   // ----- events -----
   grainSwitch.addEventListener('change', () => {
@@ -146,6 +152,7 @@ export function createLabPanel(o) {
     xrayControls.hidden = !on;
     const r = document.getElementById(`xray-${on ? lab.view : lastXray}`);
     if (r) r.checked = true;
+    if (h2) h2.render();
     // Counts
     const n = count();
     for (const b of buttons) {

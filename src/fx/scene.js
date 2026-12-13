@@ -112,7 +112,7 @@
     const extras = {};
     const phase = phaseFor(scene, ctx);
     let img = stageLayers(cv, imageData, scene, ctx, extras, phase);
-    img = stageTrails(cv, img, scene, ctx, extras);
+    img = stageTrails(cv, img, scene, Object.assign({}, ctx, { input: imageData }), extras);
     img = stageOverlays(cv, img, scene, ctx, extras);
     if (img === imageData) img = copyOf(imageData);   // never hand back the input object
     const viewed = stageView(cv, img, scene);

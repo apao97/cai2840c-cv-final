@@ -62,6 +62,9 @@
       if (code === C.COLOR_RGBA2GRAY) { var g = new Uint8Array(n); for (i = 0; i < n; i++) g[i] = clamp(0.299 * s[i * 4] + 0.587 * s[i * 4 + 1] + 0.114 * s[i * 4 + 2]); same(src, dst, C.CV_8UC1); dst.data.set(g); }
       else { var o = new Uint8Array(n * 4); for (i = 0; i < n; i++) { o[i * 4] = o[i * 4 + 1] = o[i * 4 + 2] = s[i]; o[i * 4 + 3] = 255; } same(src, dst, C.CV_8UC4); dst.data.set(o); }
     },
+    // Wave H2 (Ghost trails): absdiff + binary threshold, enough for the motion mask.
+    absdiff: function (a, b, dst) { var x = a.data, y = b.data; same(a, dst); for (var i = 0; i < x.length; i++) dst.data[i] = Math.abs(x[i] - y[i]); },
+    threshold: function (src, dst, t, max, type) { var s = src.data; same(src, dst); for (var i = 0; i < s.length; i++) { var on = s[i] > t; dst.data[i] = (type === C.THRESH_BINARY_INV ? !on : on) ? max : 0; } return t; },
     bitwise_not: function (src, dst) { var s = src.data; same(src, dst); for (var i = 0; i < s.length; i++) dst.data[i] = 255 - s[i]; },
     GaussianBlur: function (src, dst, k) { if (k.width % 2 === 0 || k.height % 2 === 0) throw new Error('even kernel'); boxBlur(src, dst, k.width, k.height); },
     medianBlur: function (src, dst, k) { boxBlur(src, dst, k, k); },

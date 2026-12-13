@@ -72,6 +72,14 @@
         <form class="controls glass" id="controls" aria-label="Filter controls" novalidate>
           <!-- Filter tray (flows.md §2.10). Moved into #live while Live is open (one shared set of filters). -->
           <div class="controls__group" id="layer-slot">
+            <div class="edit-side" id="edit-side" hidden>
+              <span class="edit-side__label" aria-hidden="true">Edit:</span>
+              <fieldset class="segmented edit-side__switch" id="edit-side-switch">
+                <legend class="visually-hidden">Edit filters for</legend>
+                <div class="segmented__option"><input type="radio" name="edit-side" id="edit-side-person" value="person"><label for="edit-side-person"><span class="icon-region--person" aria-hidden="true"></span>Person</label></div>
+                <div class="segmented__option"><input type="radio" name="edit-side" id="edit-side-background" value="background" checked><label for="edit-side-background"><span class="icon-region--background" aria-hidden="true"></span>Background</label></div>
+              </fieldset>
+            </div>
             <div class="layer-bar" id="layer-bar">
               <ol class="layer-tray" id="layer-tray" aria-label="Filters"></ol>
               <button type="button" class="layer-add" id="layer-add" aria-haspopup="dialog">Add Filter</button>
