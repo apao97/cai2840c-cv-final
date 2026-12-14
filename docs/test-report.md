@@ -3,14 +3,17 @@
 Owner: qa-test-engineer. Date: 2026-12-05. Environment: cloud build sandbox (Linux, Node 22.23.5, Google Chrome stable preinstalled at `/usr/bin/google-chrome`).
 
 ## Summary
-Latest run: **Wave H1** (CP3 "Looks": Draft pack, Living grain, X-ray, Compare split-wipe, Lab, Scene, renderScene, sessions, model loader), 2026-12-13. Details in [Wave H1](#wave-h1--looks-2026-12-13). The Wave D, F and G sections below are kept as the record of those waves; their tests still run and pass.
+Latest run: **Waves H2 → N**, 2026-12-14. Details are in [Waves H2–N](#waves-h2n--lab-live-quality-face-and-hand-tracking-2026-12-14). The Wave D, F, G and H1 sections below are kept as the record of those waves. Their tests still run and pass.
 
 | Suite | Where | Result |
 |---|---|---|
-| Unit + contract tests (`tests/unit/*.test.mjs`, node:test) | executed here | **170 / 170 pass** (Wave G: 127) |
-| End-to-end (`tests/e2e/*.spec.mjs`, Playwright 1.65.2) in system Chrome with the **OpenCV stub**, fake camera and microphone | executed here | **82 / 82 pass** in the final full run, including **2 expected failures** pinned to H1-01 and H1-02. Run 1 also gave 82 / 82. Run 2 had 1 flaky failure (Live Compare focus), traced to a test-side race, fixed, then passed 10 / 10 repeats. See O-H6. |
+| Unit + contract tests (`tests/unit/*.test.mjs`, node:test) | executed here | **221 / 221 pass** (H1: 170) |
+| End-to-end (`tests/e2e/*.spec.mjs`, Playwright 1.65.2) in system Chrome with the **OpenCV stub**, fake camera and microphone | executed here | **134 / 134 pass**. In the last full run, 133 passed and 1 failed: `wave-i` "a finder that fails to load…". That was a race in the test, not an app bug: `check()` saw the switch turn itself off after the instant aborted download. The test now uses `click()` and passed 4 / 4 repeats. |
+| Face Mesh on a real face photo (MediaPipe, real model) | executed here | pass: 1 face, 478 points, in the right place on `tests/fixtures/face-astronaut.jpg` (NASA, public domain) |
+| Hand tracking on a real hand | not executed here | **Not verified here.** There is no hand photo in the sandbox, so gestures are tested on synthetic hands. |
 | End-to-end with the **real OpenCV.js 4.13.0** | not executed here | **Not verified here** |
 | Firefox / WebKit projects, real cameras and microphones, iOS | not executed here | **Not verified here** |
+| Python bridge (`python/`, pytest) | executed here | 7 / 7 pass |
 
 **Why real OpenCV wasn't run:** the sandbox proxy refused `https://docs.opencv.org/4.13.0/opencv.js` (HTTP 403). The Playwright browser download from `cdn.playwright.dev` was also refused (403). Per the task rules, I made no workaround for either. The preinstalled Google Chrome was used instead (`PW_CHANNEL=chrome`).
 
@@ -20,8 +23,10 @@ Latest run: **Wave H1** (CP3 "Looks": Draft pack, Living grain, X-ray, Compare s
 ```sh
 # from the repo root
 sh scripts/fetch-opencv.sh               # needs normal internet; puts opencv.js in vendor/
+sh scripts/fetch-models.sh               # YuNet + PP-HumanSeg
+sh scripts/fetch-mediapipe.sh            # Face Mesh + Hands from the npm registry (SHA-512 checked); the face/hand e2e tests skip without it
 cd tests && npm install
-npm run test:unit                         # 47 node tests, no browser needed
+npm run test:unit                         # 221 node tests, no browser needed
 npx playwright install                    # browsers (or use PW_CHANNEL=chrome for system Chrome)
 npm run test:e2e                          # real OpenCV, chromium + firefox + webkit
 OPENCV_STUB=1 PW_CHANNEL=chrome npx playwright test --config playwright.config.mjs --project=chromium   # wiring only
@@ -371,3 +376,57 @@ These are the calls on opencv-js-expert's H1 list.
   - helpers: `tests/helpers/mock-cv.mjs`, `tests/fixtures/opencv-stub.js`, `tests/e2e/util.mjs`, `tests/serve.mjs`
   - e2e: `tests/e2e/a11y-keyboard.spec.mjs`, `tests/e2e/wave-f.spec.mjs`, `tests/e2e/live-filters.spec.mjs`, `tests/e2e/opencv-api.spec.mjs`
 - Screenshots: `tests/screenshots/wave-h1/`.
+
+## Waves H2–N — Lab, live quality, face and hand tracking (2026-12-14)
+Scope:
+- **H2–H3:** Ghost trails, Person & background, Face sparkle, palette + Looks that match, recipes, Boomerang & Speed.
+- **I:** Fast mode (WebGL 2) with a PNG face mask.
+- **J:** 8 procedural Face sparkle kinds, particles, background treatments.
+- **K:** green screen, installable app, Output Window.
+- **L:** HD camera with fallback, live sizes that follow the screen and speed.
+- **M:** No filter, quick effects, One Euro smoothing, MediaPipe Face Mesh, mesh effects, green screen edge refinement and light wrap, GPU person cutout.
+- **N:** Photo Booth-style start and simple Live, the Effects grid, 14 cute stickers, 12 hand powers (MediaPipe Hands).
+
+### How to run (H2–N)
+```sh
+cd tests && npm run test:unit                                        # 221 tests
+sh ../scripts/fetch-mediapipe.sh                                     # once; face/hand specs skip without it
+PW_CHANNEL=chrome PW_PORT=8091 OPENCV_STUB=1 npx playwright test --project=chromium --config playwright.config.mjs
+```
+- `openApp()` in `e2e/util.mjs` now opens `/?debug=1&classic=1`, which gives the Wave M start (last look restored) and the full Live controls. That keeps the earlier specs testing the full interface.
+- `wave-n.spec.mjs` opens `/?debug=1` to test the real start: No filter, simple Live, Effects grid.
+
+### Results: unit (executed: 221 / 221 pass)
+| File | Cases |
+|---|---|
+| `h3.test.mjs` (12) | Palette, Looks that match, recipe links, Boomerang & Speed (Wave H3) |
+| `fast.test.mjs` (5) | Fast filters (now with `none`), mask anchors and geometry, face easing, CbCr key (Wave I) |
+| `overlays.test.mjs` (5) | Procedural Face sparkle kinds, particles cap, background treatments (Wave J) |
+| `greenscreen.test.mjs` (11) | <ul><li>CbCr key, despill, composite (Wave K)</li><li>`boxMean`; person edge refinement snaps a soft ramp to the real colour edge and leaves sure areas alone</li><li>light wrap only inside the person near the outline (Wave M)</li></ul> |
+| `live-quality.test.mjs` (7) | Camera steps (all `ideal`), retryable errors, `shownEdge` × DPR, `capEdge` floors, sharp-first start sizes, adaptation (3 slow s down + ceiling, 3 quick s up, never below the smallest), capacity (Waves L–M) |
+| `face-track.test.mjs` (6) | <ul><li>One Euro: jitter cut, low lag</li><li>stable ids for swapping faces, forgotten after 0.5 s; angle never jumps across ±π</li><li>`meshDetection`: irises, mouth and eye openness; `toPixels`</li><li>recorder bitrate 2.5–10 Mbit/s</li><li>Scene mesh block (Wave M)</li></ul> |
+| `powers.test.mjs` (5) | <ul><li>Gestures on synthetic hands (open palm, pointing, pinch, fist)</li><li>hand tracks keep ids</li><li>**all 12 powers draw**; draw-in-air keeps a stroke and an open palm held clears it; pinch → release shoots stars; still mode leaves Live particles alone</li><li>**all 18 face effects draw**, several at once draw more, and an open mouth pours the rainbow</li><li>Scene `mesh.kinds` (old single `kind` migrated) and `hands`; recipes keep them (Wave N)</li></ul> |
+| updated | `contracts` (build command fetches MediaPipe; two SHA-512 pins), `styles`/`stack`/`scene` (20 styles, group `original` first), `looks` (`none` ignores the phase) |
+
+### Results: e2e in Chrome with the stub (executed: 134 / 134)
+| Spec | What it checks |
+|---|---|
+| `wave-h2` (5), `wave-h3` (8) | Trails, Person & background, Face sparkle; palette, recipes and links, Boomerang & Speed |
+| `wave-i` (7) | Fast mode on the GPU, the mask PNG, a finder download failure (fixed test race), and Fast settings that survive a reload |
+| `wave-j` (4) | Sparkle kinds, particles with trails, background treatments, axe |
+| `wave-k` (8) | Green screen (colour key, picture/video backgrounds), Install button, Zoom & Discord guide, Output Window |
+| `wave-l` (5) | Full HD 30 fps asked first, all `ideal`. A camera that refuses HD falls back 1920 → 1280 → 640. A blocked camera is asked once. Frame size follows the shown size (Retina vs phone). Frames are paced by `requestVideoFrameCallback`. |
+| `wave-m` (6) | <ul><li>No filter (the real picture, no sliders, back on again)</li><li>quick bar</li><li>**Face Mesh on the astronaut photo:** 478 points in the right place; saves keep only the effect settings, never points</li><li>Live tracker on camera frames, cleared on exit</li><li>GPU person cutout with a synthetic mask; axe</li></ul> |
+| `wave-n` (7) | <ul><li>**Real start:** Start Camera is the primary button; Live is simple; "Filters: No filter"</li><li>**Effects grid:** 6 tabs; filters added and removed as layers; Normal; stickers and powers combine; count "Effects, 6 on"; Clear All; Esc closes the grid, not Live</li><li>filter tiles get previews; Controls is remembered across a reload</li><li>every visit starts fresh</li><li>stickers change a real face photo</li><li>hand tracking loads from this site only (no third-party requests)</li><li>axe on the start, simple Live and the grid: 0 serious/critical</li></ul> |
+
+### Visual checks (screenshots, not automated)
+- **Face effects:** Neon paint, point cloud and eye glow, plus 8 sticker pairs on the astronaut photo (bunny + blush, kitty + freckles, puppy, heart eyes + stars, crown + butterflies, halo + heart shades, horns + blush, bubble gum + rainbow). All sit on the face, at the right scale and tilt.
+- **Live on 1280×800 and 390×844:** found and fixed 3 layout bugs.
+  - The Output Window button had no glass and no grid place (Wave K).
+  - The phone header buttons overlapped.
+  - In simple Live on wide screens, the Photo/Video switch covered the shutter.
+
+### Not verified here (H2–N)
+- Real OpenCV.js 4.13.0 filters, the PP-HumanSeg person cutout and YuNet. These model files can't be downloaded in the sandbox, and the stub stands in for them.
+- **Hand gestures on a real hand**, and how smooth face plus hand tracking runs on a phone's GPU. In the sandbox, Face Mesh takes ~140 ms a frame on the software GPU.
+- Real OBS → Zoom/Discord, the Install prompt timing, and iOS/Safari.
