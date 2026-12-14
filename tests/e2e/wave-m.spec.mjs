@@ -84,7 +84,7 @@ test('Face mesh: finds the face in a photo (478 points), draws Neon face paint, 
     const [item] = await globalThis.__sketchStudio.db.listSketches();
     return JSON.stringify(item.scene || {});
   });
-  expect(saved).toContain('"mesh":{"on":true,"kind":"paint"');
+  expect(saved).toContain('"mesh":{"on":true,"kinds":["hearts"]');
   expect(saved).not.toMatch(/points|trackedFaces|meshFaces|landmark/);
   expect(errors).toEqual([]);
 });

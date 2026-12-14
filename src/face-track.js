@@ -160,42 +160,45 @@ export function toPixels(f, w, h) {
   };
 }
 
-// ---------------------------------------------------------------- MediaPipe Face Mesh loader
-let scriptPromise = null;
-function loadScript() {
-  if (globalThis.FaceMesh) return Promise.resolve();
-  if (!scriptPromise) {
-    scriptPromise = new Promise((resolve, reject) => {
+// ---------------------------------------------------------------- MediaPipe loaders (Face Mesh, Hands)
+const scripts = new Map();
+/** Load a self-hosted MediaPipe solution script once; resolves when its global exists. */
+export function loadMpScript(src, globalName) {
+  if (globalThis[globalName]) return Promise.resolve();
+  if (!scripts.has(src)) {
+    scripts.set(src, new Promise((resolve, reject) => {
       const s = document.createElement('script');
-      s.src = FM_BASE + 'face_mesh.js';
+      s.src = src;
       s.async = true;
-      s.onload = () => (globalThis.FaceMesh ? resolve() : reject(new Error('Face mesh script did not load')));
-      s.onerror = () => { scriptPromise = null; reject(new Error('Face mesh download failed')); };
+      s.onload = () => (globalThis[globalName] ? resolve() : reject(new Error(`${globalName} did not load`)));
+      s.onerror = () => { scripts.delete(src); reject(new Error(`${globalName} download failed`)); };
       document.head.append(s);
-    });
+    }));
   }
-  return scriptPromise;
+  return scripts.get(src);
 }
 
 /**
- * const mt = new MeshTracker();  await mt.load();   // state: idle → loading → ready | error
- * const faces = await mt.detect(videoOrCanvas);     // raw MediaPipe faces ([] if none), one call at a time
+ * One MediaPipe solution, loaded on demand (state: idle → loading → ready | error) and asked one
+ * image at a time. cfg = {base, script, global, options, field} — field = the results list
+ * (multiFaceLandmarks / multiHandLandmarks). detect() resolves the raw list ([] if none) or null.
  */
-export class MeshTracker extends EventTarget {
-  constructor() { super(); this.state = 'idle'; this.error = ''; this._fm = null; this._busy = false; this._res = null; }
+export class MpTracker extends EventTarget {
+  constructor(cfg) { super(); this.cfg = cfg; this.state = 'idle'; this.error = ''; this._sol = null; this._busy = false; this._res = null; }
   _set(state, error = '') { this.state = state; this.error = error; this.dispatchEvent(new CustomEvent('state', { detail: { state, error } })); }
   load() {
     if (this.state === 'ready') return Promise.resolve(true);
     if (this._loading) return this._loading;
     this._set('loading');
+    const c = this.cfg;
     this._loading = (async () => {
       try {
-        await loadScript();
-        const fm = new globalThis.FaceMesh({ locateFile: (f) => FM_BASE + f });
-        fm.setOptions({ maxNumFaces: FM_MAX_FACES, refineLandmarks: true, minDetectionConfidence: 0.5, minTrackingConfidence: 0.5 });
-        fm.onResults((r) => { this._res = r; });
-        await fm.initialize();
-        this._fm = fm;
+        await loadMpScript(c.base + c.script, c.global);
+        const sol = new globalThis[c.global]({ locateFile: (f) => c.base + f });
+        sol.setOptions(c.options);
+        sol.onResults((r) => { this._res = r; });
+        await sol.initialize();
+        this._sol = sol;
         this._set('ready');
         return true;
       } catch (err) {
@@ -208,21 +211,28 @@ export class MeshTracker extends EventTarget {
     return this._loading;
   }
   get busy() { return this._busy; }
-  /** Landmarks for one image; null while busy or not ready. */
   async detect(image, { still = false } = {}) {
     if (this.state !== 'ready' || this._busy || !image) return null;
     this._busy = true;
     try {
-      if (still) this._fm.setOptions({ selfieMode: false, maxNumFaces: FM_MAX_FACES, refineLandmarks: true, staticImageMode: true });
+      if (still) this._sol.setOptions({ ...this.cfg.options, staticImageMode: true });
       this._res = null;
-      await this._fm.send({ image });
-      if (still) this._fm.setOptions({ staticImageMode: false });
+      await this._sol.send({ image });
+      if (still) this._sol.setOptions({ ...this.cfg.options, staticImageMode: false });
       const r = this._res;
-      return (r && r.multiFaceLandmarks) || [];
+      return (r && r[this.cfg.field]) || [];
     } catch (_) {
       return null;
     } finally {
       this._busy = false;
     }
+  }
+}
+
+/** MediaPipe Face Mesh: 478 points (with irises) on up to 3 faces. */
+export class MeshTracker extends MpTracker {
+  constructor() {
+    super({ base: FM_BASE, script: 'face_mesh.js', global: 'FaceMesh', field: 'multiFaceLandmarks',
+      options: { maxNumFaces: FM_MAX_FACES, refineLandmarks: true, minDetectionConfidence: 0.5, minTrackingConfidence: 0.5 } });
   }
 }

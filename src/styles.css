@@ -1919,3 +1919,143 @@ dialog.recipe-confirm { text-align: left; }
   #live .quickbar__row { flex-wrap: wrap; overflow: visible; }
   #live .qb { min-height: var(--hit, 44px); }
 }
+
+/* ---------- N. Wave N: Photo Booth-style Live, Effects grid, start screen ---------- */
+.hero__actions--stack { flex-direction: column; align-items: center; gap: var(--sp-2); }
+.btn--hero {
+  min-height: 64px; min-width: min(320px, 86vw); padding: 0 var(--sp-6, 32px); border-radius: 999px;
+  font-size: 1.25rem; font-weight: 700; gap: 12px; box-shadow: 0 10px 30px rgb(0 113 227 / 0.28);
+}
+.btn--hero .icon-camera { transform: scale(1.25); }
+@media (prefers-reduced-motion: no-preference) {
+  .btn--hero[aria-disabled="false"] { transition: transform 160ms var(--ease-spring, ease); }
+  .btn--hero[aria-disabled="false"]:hover { transform: translateY(-1px) scale(1.02); }
+}
+
+/* Live buttons: Effects (bottom left) and Controls (bottom right in simple mode, top bar otherwise) */
+#live > .live__effects, #live > .live__more {
+  min-height: var(--hit); padding: 0 var(--sp-3); border-radius: var(--radius-pill); color: var(--text);
+  background: var(--glass-bg); -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  box-shadow: var(--glass-edge), var(--shadow-1); border: 0.5px solid var(--glass-border); gap: var(--sp-2);
+  font-weight: 600;
+}
+#live > .live__effects { display: none; }
+#live > .live__more { grid-area: more; justify-self: end; align-self: start; font-size: var(--fs-footnote); }
+.live__effects-count {
+  min-width: 22px; height: 22px; padding: 0 6px; border-radius: 11px; display: inline-grid; place-items: center;
+  background: var(--accent); color: var(--on-accent); font-size: 0.8125rem; font-variant-numeric: tabular-nums;
+}
+.icon-effects {                                           /* 3 × 3 grid of dots, like Photo Booth's effects button */
+  display: inline-block; width: 18px; height: 18px; flex: none;
+  background: radial-gradient(circle, currentColor 2px, transparent 2.6px) 0 0 / 6px 6px;
+}
+.icon-sliders {                                           /* two slider lines with knobs */
+  position: relative; display: inline-block; width: 18px; height: 18px; flex: none;
+  background: linear-gradient(currentColor, currentColor) 0 4px / 100% 2px no-repeat, linear-gradient(currentColor, currentColor) 0 12px / 100% 2px no-repeat;
+}
+.icon-sliders::before, .icon-sliders::after { content: ""; position: absolute; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.icon-sliders::before { left: 3px; top: 2px; }
+.icon-sliders::after { right: 3px; top: 10px; }
+
+/* Simple mode: big picture, one row of large controls. Everything else waits behind Controls. */
+#live { grid-template-areas:
+    "exit    compare more    sound   flip"
+    "status  status  status  status  status"
+    "timer   timer   timer   timer   timer"
+    ".       .       .       .       ."
+    "sheet   sheet   sheet   sheet   sheet"
+    "edit    edit    edit    edit    edit"
+    "bar     bar     bar     bar     bar"
+    "mode    mode    mode    mode    mode"
+    "adjust  adjust  shutter lab     lab"; }
+#live.is-simple > .live__sheet, #live.is-simple > .layer-bar, #live.is-simple > .edit-side,
+#live.is-simple > .compare-toggle, #live.is-simple > .live__adjust, #live.is-simple > .lab-button { display: none !important; }
+#live.is-simple > .live__effects { display: inline-flex; grid-area: adjust; justify-self: start; align-self: center; min-height: 52px; padding: 0 var(--sp-4, 16px); font-size: var(--fs-body); }
+#live.is-simple > .live__more { grid-area: lab; align-self: center; min-height: 52px; font-size: var(--fs-body); }
+#live.is-simple .shutter { transform: scale(1.12); }
+@media (min-width: 861px), (orientation: landscape) and (max-height: 520px) {
+  #live { grid-template-areas:
+      "exit    compare status  sound   flip    sheet"
+      "output  output  timer   more    .       sheet"
+      ".       .       .       .       .       sheet"
+      "edit    edit    edit    edit    edit    sheet"
+      "bar     bar     bar     bar     bar     sheet"
+      "mode    mode    shutter .       .       sheet"; }
+  #live.is-simple {
+    grid-template-columns: minmax(0, 1fr) auto auto auto minmax(0, 1fr);
+    grid-template-rows: auto auto minmax(0, 1fr) auto auto auto;
+    grid-template-areas:
+      "exit    status  status  status  flip"
+      "output  timer   timer   timer   ."
+      ".       .       .       .       ."
+      "edit    edit    edit    edit    edit"
+      "bar     bar     bar     bar     bar"
+      "effects .       shutter mode    more";
+  }
+  #live.is-simple > .live__effects { grid-area: effects; justify-self: start; }
+  #live.is-simple > .live__more { grid-area: more; justify-self: end; }
+  #live.is-simple .capture-mode { grid-row: auto; grid-area: mode; justify-self: start; align-self: center; margin-inline-start: var(--sp-4, 16px); }
+  #live.is-simple .shutter { grid-area: shutter; justify-self: center; }
+}
+
+/* Effects grid (dialog) */
+dialog.effects {
+  width: min(980px, 100vw - 24px); max-height: min(86vh, 100dvh - 24px); padding: 0; border: 0; border-radius: 24px;
+  color: var(--text); background: var(--bg-solid); box-shadow: var(--shadow-2, 0 24px 60px rgb(0 0 0 / 0.35));
+  display: none; grid-template-rows: auto auto auto minmax(0, 1fr); overflow: hidden;
+}
+dialog.effects[open] { display: grid; }
+dialog.effects::backdrop { background: rgb(0 0 0 / 0.45); }
+.effects__head { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-3) var(--sp-4, 16px) var(--sp-2); }
+.effects__title { margin: 0 auto 0 0; font: 700 1.375rem/1.2 var(--font); }
+.effects__tabs { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; padding: 2px var(--sp-4, 16px) 6px; }
+.effects__tabs::-webkit-scrollbar { display: none; }
+.effects__tab {
+  flex: none; min-height: 40px; padding: 0 16px; border-radius: 999px; border: 1.5px solid var(--text-2);
+  background: transparent; color: var(--text); font: 600 var(--fs-footnote)/1 var(--font); cursor: pointer; white-space: nowrap;
+}
+.effects__tab[aria-selected="true"] { background: var(--text); color: var(--bg-solid); border-color: var(--text); }
+.effects__tab:focus-visible, .fx-tile:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+.effects__hint { margin: 0; padding: 0 var(--sp-4, 16px) var(--sp-2); color: var(--text-2); font-size: var(--fs-footnote); min-height: 1.4em; }
+.effects__grid {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 12px; align-content: start;
+  padding: 4px var(--sp-4, 16px) var(--sp-4, 16px); overflow-y: auto; overscroll-behavior: contain;
+}
+@media (max-width: 420px) { .effects__grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; } }
+.fx-tile {
+  position: relative; display: grid; gap: 6px; padding: 0; border: 0; background: none; color: var(--text);
+  cursor: pointer; text-align: center; font: 600 var(--fs-footnote)/1.2 var(--font);
+}
+.fx-tile__view {
+  display: block; width: 100%; aspect-ratio: 4 / 3; border-radius: 16px; background: #1d1d1f; object-fit: cover;
+  outline: 3px solid transparent; outline-offset: -3px; transition: outline-color 120ms ease, transform 120ms ease;
+}
+.fx-tile:active .fx-tile__view { transform: scale(0.97); }
+.fx-tile[aria-pressed="true"] .fx-tile__view { outline-color: var(--accent); }
+.fx-tile[aria-pressed="true"]::after {                    /* ✓ badge */
+  content: "✓"; position: absolute; top: 8px; right: 8px; width: 26px; height: 26px; border-radius: 50%;
+  display: grid; place-items: center; background: var(--accent); color: var(--on-accent); font: 700 15px/1 var(--font);
+  box-shadow: 0 2px 6px rgb(0 0 0 / 0.3);
+}
+.fx-tile[aria-pressed="true"] .fx-tile__name { font-weight: 800; }
+.fx-tile__icon { display: block; }
+.fx-tile__icon--blurbg { background: radial-gradient(ellipse 22% 34% at 50% 62%, #f2c6a8 0 96%, transparent 100%), radial-gradient(circle at 50% 30%, #f2c6a8 0 13%, transparent 14%), linear-gradient(135deg, #7fa7d9, #c8a2d6 50%, #8fd3b6); filter: saturate(1.1); }
+.fx-tile__icon--greenscreen { background: radial-gradient(ellipse 22% 34% at 50% 62%, #f2c6a8 0 96%, transparent 100%), radial-gradient(circle at 50% 30%, #f2c6a8 0 13%, transparent 14%), linear-gradient(90deg, #00b140 0 50%, #2b6cff 50%); }
+.fx-tile__icon--trails { background: radial-gradient(circle at 30% 50%, rgb(255 79 216 / 0.35) 0 14%, transparent 15%), radial-gradient(circle at 45% 50%, rgb(255 79 216 / 0.6) 0 14%, transparent 15%), radial-gradient(circle at 62% 50%, #ff4fd8 0 14%, transparent 15%), #1d1d1f; }
+.fx-tile__icon--grain { background: radial-gradient(circle, rgb(255 255 255 / 0.5) 1px, transparent 1.4px) 0 0 / 5px 5px, linear-gradient(135deg, #8a6f55, #3b2f25); }
+.fx-tile__icon--fast { background: conic-gradient(from 200deg at 50% 50%, #ff4fd8, #7a5cff, #00d1ff, #ff4fd8); }
+.fx-tile__icon--facemesh { background: radial-gradient(circle, #6ff 1.4px, transparent 2px) 0 0 / 9px 9px, radial-gradient(ellipse 30% 40% at 50% 50%, rgb(0 200 255 / 0.25) 0 98%, transparent 100%), #1d1d1f; }
+.kind-chip__icon[class*="kind-chip__icon--mesh-"] { background: radial-gradient(circle at 35% 40%, #ff9ccd 0 18%, transparent 20%), radial-gradient(circle at 65% 40%, #ff9ccd 0 18%, transparent 20%), #3a2340; }
+.kind-chip__icon[class*="kind-chip__icon--hand-"] { background: radial-gradient(circle at 50% 55%, #fff 0 10%, #8fe6ff 22%, rgb(90 120 255 / 0.4) 45%, transparent 60%), #12142a; }
+.kind-chip__icon--mesh-paint { background: radial-gradient(ellipse 9px 12px at 50% 50%, transparent 70%, #ff4fd8 72%, #ff4fd8 82%, transparent 84%), #1d1d1f; }
+.kind-chip__icon--mesh-points { background: radial-gradient(circle, #6ff 1px, transparent 1.6px) 0 0 / 5px 5px, #1d1d1f; }
+@media (prefers-reduced-motion: reduce) { .fx-tile__view { transition: none; } .fx-tile:active .fx-tile__view { transform: none; } }
+@media (forced-colors: active) { .fx-tile[aria-pressed="true"] .fx-tile__view { outline-color: Highlight; } .fx-tile[aria-pressed="true"]::after { background: Highlight; color: HighlightText; } }
+
+/* Header on phones: icon-only Zoom & Discord / Repair / Install (their names stay in aria-label). */
+@media (max-width: 600px) {
+  .toolbar > .btn--plain { min-width: var(--hit); padding: 0 10px; }
+  .toolbar > .btn--plain > span:not([class^="icon"]) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .toolbar .segmented { min-width: 0; }
+}

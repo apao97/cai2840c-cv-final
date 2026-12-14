@@ -160,7 +160,7 @@ test('opening a #r= link: hash cleared at once, S9 summary with Not Now focused,
     const m = await import('/src/recipe-link.js');
     const scene = { app: 'lenslab', v: 1, layers: [{ style: 'vhs', params: { detail: 50, contrast: 50 }, strength: 80 }, { style: 'glow', params: { detail: 50, contrast: 50 }, strength: 70 }],
       overlays: { on: true, kind: 'starburst', strength: 80 } };
-    return (await m.makeLink(scene, { name: 'Party look', base: location.origin + '/?debug=1' })).url;   // test hooks need ?debug=1
+    return (await m.makeLink(scene, { name: 'Party look', base: location.origin + '/?debug=1&classic=1' })).url;   // test hooks need ?debug=1
   });
   await page.goto(link);
   await expect.poll(() => page.evaluate(() => location.hash)).toBe('');
@@ -195,7 +195,7 @@ test('opening a #r= link: hash cleared at once, S9 summary with Not Now focused,
 });
 
 test('broken links and bad pasted recipes show the flows §7.11 errors', async ({ page }) => {
-  await page.goto('/?debug=1#r=zAAAA');
+  await page.goto('/?debug=1&classic=1#r=zAAAA');
   const dlg = page.locator('#recipe-dialog');
   await expect(dlg).toBeVisible({ timeout: 20_000 });
   await expect(dlg.locator('[role="alert"]')).toHaveText('This recipe link is incomplete. Ask for the link again, or use the recipe file.');

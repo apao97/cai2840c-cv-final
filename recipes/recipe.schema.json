@@ -121,17 +121,57 @@
     },
     "mesh": {
       "type": "object",
-      "description": "Face mesh effects (drawn on the page; face points are never stored).",
+      "description": "Face effects and cute stickers (several at once; face points are never stored). Older recipes may have a single kind.",
       "properties": {
         "on": {
           "type": "boolean"
+        },
+        "kinds": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "paint",
+              "points",
+              "mouth",
+              "eyes",
+              "hearts",
+              "blush",
+              "bunny",
+              "cat",
+              "puppy",
+              "butterflies",
+              "sparkles",
+              "crown",
+              "bubblegum",
+              "halo",
+              "horns",
+              "freckles",
+              "shades",
+              "rainbow"
+            ]
+          },
+          "uniqueItems": true
         },
         "kind": {
           "enum": [
             "paint",
             "points",
             "mouth",
-            "eyes"
+            "eyes",
+            "hearts",
+            "blush",
+            "bunny",
+            "cat",
+            "puppy",
+            "butterflies",
+            "sparkles",
+            "crown",
+            "bubblegum",
+            "halo",
+            "horns",
+            "freckles",
+            "shades",
+            "rainbow"
           ]
         },
         "strength": {
@@ -192,6 +232,40 @@
         },
         "filterBg": {
           "type": "boolean"
+        }
+      }
+    },
+    "hands": {
+      "type": "object",
+      "description": "Hand powers (Live).",
+      "properties": {
+        "on": {
+          "type": "boolean"
+        },
+        "kinds": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "orbs",
+              "lightning",
+              "draw",
+              "sparkles",
+              "fire",
+              "stars",
+              "bubbles",
+              "rainbow",
+              "shield",
+              "hearts",
+              "snow",
+              "magic"
+            ]
+          },
+          "uniqueItems": true
+        },
+        "strength": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
         }
       }
     }

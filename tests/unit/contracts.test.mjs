@@ -137,8 +137,8 @@ test('Netlify config: publish ".", fetch script build, pinned version; headers p
   assert.match(toml, /publish = "\."/);
   // Wave H (H-contract §2a): the build also fetches the two ONNX models.
   // Wave M: and MediaPipe Face Mesh from the npm registry (SHA-512 checked).
-  assert.match(toml, /command = "sh scripts\/fetch-opencv\.sh && sh scripts\/fetch-models\.sh && sh scripts\/fetch-facemesh\.sh"/);
-  assert.match(read('scripts/fetch-facemesh.sh'), /FM_INTEGRITY="[A-Za-z0-9+\/=]{88}"/);
+  assert.match(toml, /command = "sh scripts\/fetch-opencv\.sh && sh scripts\/fetch-models\.sh && sh scripts\/fetch-mediapipe\.sh"/);
+  assert.equal((read('scripts/fetch-mediapipe.sh').match(/"[A-Za-z0-9+\/]{86}=="/g) || []).length, 2, 'two SHA-512 pins');
   assert.match(toml, /OPENCV_VERSION = "4\.13\.0"/);
   assert.doesNotMatch(toml, /functions|edge_functions/);
   const h = read('_headers');

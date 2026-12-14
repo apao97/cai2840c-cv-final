@@ -5,7 +5,7 @@
 
 [build]
   publish = "."
-  command = "sh scripts/fetch-opencv.sh && sh scripts/fetch-models.sh && sh scripts/fetch-facemesh.sh"
+  command = "sh scripts/fetch-opencv.sh && sh scripts/fetch-models.sh && sh scripts/fetch-mediapipe.sh"
 
 [build.environment]
   OPENCV_VERSION = "4.13.0"

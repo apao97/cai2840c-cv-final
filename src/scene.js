@@ -8,7 +8,8 @@
 //     trails:   {on, kind, decay, strength}            Ghost trails (H2)
 //     overlays: {on, kind, strength}                   Face sparkle (H2)
 //     grain:    {living}                               Living grain (H1)
-//     mesh:     {on, kind, strength}                   Face mesh effects (Wave M; drawn on the page)
+//     mesh:     {on, kinds[], strength}                Face effects + cute stickers (Waves M–N; drawn on the page)
+//     hands:    {on, kinds[], strength}                Hand powers (Wave N; drawn on the page, Live)
 //     view:     'final' | 'edges' | 'luma' }           X-ray (H1; never saved, recorded or shared)
 // Missing blocks = off, so every older saved item / stack is a valid Scene.
 //
@@ -17,6 +18,8 @@
 // Pure module: no DOM, no IndexedDB; importable by node tests.
 
 import { getStyle, STYLES } from './style-catalog.js';
+import { MESH_KINDS as FACE_KINDS } from './mesh-fx.js';
+import { HAND_KINDS as POWER_KINDS } from './hand-fx.js';
 
 export const APP = 'lenslab';
 export const SCENE_VERSION = 1;
@@ -29,7 +32,8 @@ export const OVERLAY_KINDS = Object.freeze(['starburst', 'pixel', 'frame', 'spot
 /** Wave K: green screen keying and background sources (src/fx/greenscreen.js). */
 export const GS_KEYS = Object.freeze(['chroma', 'person']);
 /** Wave M: face mesh effects (src/mesh-fx.js). */
-export const MESH_KINDS = Object.freeze(['paint', 'points', 'mouth', 'eyes']);
+export const MESH_KINDS = FACE_KINDS;
+export const HAND_KINDS = POWER_KINDS;
 export const GS_BGS = Object.freeze(['blur', 'color', 'image', 'video']);
 /** Wave J: what Person & background does to the background (src/fx/segment.js). */
 export const BG_TREATMENTS = Object.freeze(['none', 'dim', 'mono', 'scan']);
@@ -43,7 +47,8 @@ export const FEATURE_DEFAULTS = Object.freeze({
   trails: Object.freeze({ on: false, kind: 'neon', decay: 60, strength: 70 }),
   overlays: Object.freeze({ on: false, kind: 'starburst', strength: 80 }),
   grain: Object.freeze({ living: false }),
-  mesh: Object.freeze({ on: false, kind: 'paint', strength: 80 }),
+  mesh: Object.freeze({ on: false, kinds: Object.freeze([]), strength: 85 }),
+  hands: Object.freeze({ on: false, kinds: Object.freeze([]), strength: 90 }),
   greenscreen: Object.freeze({ on: false, key: 'chroma', color: '#00b140', tolerance: 40, softness: 30, spill: 50,
     wrap: 40, bg: 'color', bgColor: '#2b6cff', filterBg: true }),
 });
@@ -62,7 +67,8 @@ export function defaultLab() {
     trails: { ...FEATURE_DEFAULTS.trails },
     overlays: { ...FEATURE_DEFAULTS.overlays },
     grain: { living: false },
-    mesh: { ...FEATURE_DEFAULTS.mesh },
+    mesh: { on: false, kinds: [], strength: 85 },
+    hands: { on: false, kinds: [], strength: 90 },
     greenscreen: { ...FEATURE_DEFAULTS.greenscreen },
     view: 'final',
   };
@@ -152,9 +158,17 @@ function cleanLab(scene) {
   }
   if (isObj(s.grain)) lab.grain.living = s.grain.living === true;
   if (isObj(s.mesh)) {
-    lab.mesh.on = s.mesh.on === true;
-    if (MESH_KINDS.includes(s.mesh.kind)) lab.mesh.kind = s.mesh.kind;
+    // Wave N: several at once (kinds); Wave M saved a single kind
+    const ks = Array.isArray(s.mesh.kinds) ? s.mesh.kinds : MESH_KINDS.includes(s.mesh.kind) ? [s.mesh.kind] : [];
+    lab.mesh.kinds = [...new Set(ks.filter((k) => MESH_KINDS.includes(k)))];
+    lab.mesh.on = s.mesh.on === true && lab.mesh.kinds.length > 0;
     lab.mesh.strength = clamp100(s.mesh.strength, FEATURE_DEFAULTS.mesh.strength);
+  }
+  if (isObj(s.hands)) {
+    const ks = Array.isArray(s.hands.kinds) ? s.hands.kinds : [];
+    lab.hands.kinds = [...new Set(ks.filter((k) => HAND_KINDS.includes(k)))];
+    lab.hands.on = s.hands.on === true && lab.hands.kinds.length > 0;
+    lab.hands.strength = clamp100(s.hands.strength, FEATURE_DEFAULTS.hands.strength);
   }
   if (isObj(s.greenscreen)) {
     const g = s.greenscreen, d = FEATURE_DEFAULTS.greenscreen;
@@ -181,7 +195,7 @@ export function countEffects(lab) {
   return (lab.split && lab.split.on ? 1 : 0) + (lab.trails && lab.trails.on ? 1 : 0)
     + (lab.overlays && lab.overlays.on ? 1 : 0) + (lab.grain && lab.grain.living ? 1 : 0)
     + (lab.view && lab.view !== 'final' ? 1 : 0) + (lab.greenscreen && lab.greenscreen.on ? 1 : 0)
-    + (lab.mesh && lab.mesh.on ? 1 : 0);
+    + (lab.mesh && lab.mesh.on ? 1 : 0) + (lab.hands && lab.hands.on ? 1 : 0);
 }
 
 /** True when the scene only needs the plain stack (every feature off, view final). */
@@ -246,7 +260,8 @@ export function buildScene(look, { stamp = '' } = {}) {
     trails: { ...lab.trails },
     overlays: { ...lab.overlays },
     grain: { living: !!lab.grain.living },
-    mesh: { ...FEATURE_DEFAULTS.mesh, ...(lab.mesh || {}) },
+    mesh: { on: !!(lab.mesh && lab.mesh.on), kinds: [...((lab.mesh && lab.mesh.kinds) || [])], strength: lab.mesh ? lab.mesh.strength : 85 },
+    hands: { on: !!(lab.hands && lab.hands.on), kinds: [...((lab.hands && lab.hands.kinds) || [])], strength: lab.hands ? lab.hands.strength : 90 },
     greenscreen: { ...FEATURE_DEFAULTS.greenscreen, ...(lab.greenscreen || {}) },
     view: VIEWS.includes(lab.view) ? lab.view : 'final',
   };
@@ -267,7 +282,7 @@ export function readScene(sceneInput, styleParams = emptyStyleParams()) {
     person: strip(scene.split.subject),
     styleParams: sp,
     lab: { split: { on: scene.split.on, feather: scene.split.feather, bg: scene.split.bg || 'none' }, trails: scene.trails,
-      overlays: scene.overlays, grain: scene.grain, mesh: scene.mesh, greenscreen: scene.greenscreen, view: scene.view },
+      overlays: scene.overlays, grain: scene.grain, mesh: scene.mesh, hands: scene.hands, greenscreen: scene.greenscreen, view: scene.view },
     stampText: (scene.layers.find((l) => l.params && l.params.stampText) || { params: {} }).params.stampText || '',
   };
 }

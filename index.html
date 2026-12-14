@@ -22,13 +22,13 @@
       <button type="button" id="nav-studio" data-view="studio" aria-current="page">Studio</button>
       <button type="button" id="nav-gallery" data-view="gallery">Gallery <span class="badge" id="gallery-count" hidden>0</span></button>
     </nav>
-    <button type="button" class="btn btn--plain" id="install-app" hidden>
+    <button type="button" class="btn btn--plain" id="install-app" aria-label="Install App" hidden>
       <span class="icon-download" aria-hidden="true"></span><span>Install App</span>
     </button>
-    <button type="button" class="btn btn--plain" id="open-calls" aria-haspopup="dialog">
+    <button type="button" class="btn btn--plain" id="open-calls" aria-haspopup="dialog" aria-label="Zoom &amp; Discord">
       <span class="icon-camera" aria-hidden="true"></span><span>Zoom &amp; Discord</span>
     </button>
-    <button type="button" class="btn btn--plain" id="open-repair" aria-haspopup="dialog">
+    <button type="button" class="btn btn--plain" id="open-repair" aria-haspopup="dialog" aria-label="Repair">
       <span class="icon-wrench" aria-hidden="true"></span><span>Repair</span>
     </button>
   </header>
@@ -46,14 +46,14 @@
       <!-- S0/S1: Start (empty state + engine loading) -->
       <div id="start" class="hero dropzone">
         <div class="hero__art" aria-hidden="true"></div>
-        <h2 class="hero__title">Turn a photo into a sketch, or send it back in time.</h2>
-        <p class="hero__subtitle">Pencil, ink and charcoal sketches, plus Y2K and retro photo looks. Try them live on your camera. Made on your device. Nothing is uploaded.</p>
-        <div class="hero__actions">
-          <button type="button" id="choose-photo" class="btn btn--primary btn--large" aria-disabled="true" aria-describedby="engine-status">
-            <span class="icon-photo" aria-hidden="true"></span><span>Choose Photo</span>
+        <h2 class="hero__title">Say cheese.</h2>
+        <p class="hero__subtitle">Your camera, plus cute stickers, hand superpowers, Y2K looks and sketches when you want them. Everything happens on your device. Nothing is uploaded.</p>
+        <div class="hero__actions hero__actions--stack">
+          <button type="button" id="go-live" class="btn btn--primary btn--hero" aria-disabled="true" aria-describedby="engine-status">
+            <span class="icon-camera" aria-hidden="true"></span><span>Start Camera</span>
           </button>
-          <button type="button" id="go-live" class="btn btn--large" aria-disabled="true" aria-describedby="engine-status">
-            <span class="icon-camera" aria-hidden="true"></span><span>Go Live</span>
+          <button type="button" id="choose-photo" class="btn btn--plain btn--large" aria-disabled="true" aria-describedby="engine-status">
+            <span class="icon-photo" aria-hidden="true"></span><span>Choose a Photo</span>
           </button>
         </div>
         <div class="status" id="engine-status-row">
@@ -231,6 +231,19 @@
     </div>
     <!-- Bottom row on phones (visual-spec H.13): Adjust · Shutter · Lab. Hidden on wide screens (CSS + app.js). -->
     <button type="button" class="btn btn--plain live__adjust" id="live-adjust" aria-expanded="false" aria-controls="live-adjust-panel">Adjust</button>
+    <!-- Wave N: Photo Booth-style simple mode — Effects · Shutter · Controls -->
+    <button type="button" class="btn live__effects" id="live-effects" aria-haspopup="dialog" aria-expanded="false" aria-controls="effects-dialog"><span class="icon-effects" aria-hidden="true"></span><span class="live__effects-text">Effects</span><span class="live__effects-count" id="live-effects-count" hidden></span></button>
+    <button type="button" class="btn live__more" id="live-more" aria-pressed="false"><span class="icon-sliders" aria-hidden="true"></span><span class="live__more-text">Controls</span></button>
+    <dialog class="effects" id="effects-dialog" aria-labelledby="effects-title">
+      <div class="effects__head">
+        <h2 class="effects__title" id="effects-title">Effects</h2>
+        <button type="button" class="btn btn--plain" id="effects-clear">Clear All</button>
+        <button type="button" class="btn btn--primary" id="effects-done">Done</button>
+      </div>
+      <div class="effects__tabs" role="tablist" aria-label="Effect groups" id="effects-tabs"></div>
+      <p class="effects__hint" id="effects-hint" role="status"></p>
+      <div class="effects__grid" id="effects-grid" role="tabpanel" aria-labelledby="effects-title"></div>
+    </dialog>
     <button type="button" class="btn lab-button" id="live-lab" aria-haspopup="dialog" aria-expanded="false" aria-label="Lab, no effects on"><span class="icon-flask" aria-hidden="true"></span><span class="lab-button__text">Lab</span><span class="lab-button__count" hidden></span></button>
   </section>
 

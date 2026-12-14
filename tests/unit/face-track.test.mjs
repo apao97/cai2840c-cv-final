@@ -76,13 +76,13 @@ test('recorder bitrate: scales with size, 2.5–10 Mbit/s', () => {
 });
 
 test('Scene: mesh block defaults off, is validated, counted and carried by build/read; no face data', () => {
-  assert.deepEqual(S.defaultLab().mesh, { on: false, kind: 'paint', strength: 80 });
+  assert.deepEqual(S.defaultLab().mesh, { on: false, kinds: [], strength: 85 });
   const m = S.migrateScene({ layers: [{ style: 'none' }], mesh: { on: true, kind: 'eyes', strength: 300, points: [1, 2] } });
-  assert.deepEqual(m.mesh, { on: true, kind: 'eyes', strength: 100 });
-  assert.equal(S.migrateScene({ mesh: { on: true, kind: 'laser' } }).mesh.kind, 'paint');
-  assert.equal(S.countEffects({ ...S.defaultLab(), mesh: { on: true } }), 1);
+  assert.deepEqual(m.mesh, { on: true, kinds: ['eyes'], strength: 100 });
+  assert.deepEqual(S.migrateScene({ mesh: { on: true, kind: 'laser' } }).mesh.kinds, []);
+  assert.equal(S.countEffects({ ...S.defaultLab(), mesh: { on: true, kinds: ['eyes'] } }), 1);
   assert.equal(m.layers[0].style, 'none');
   const r = S.validateRecipe({ app: 'lenslab', v: 1, layers: [{ style: 'none', strength: 100 }], mesh: { on: true, kind: 'mouth' } });
   assert.ok(r.ok);
-  assert.equal(r.scene.mesh.kind, 'mouth');
+  assert.deepEqual(r.scene.mesh.kinds, ['mouth']);
 });

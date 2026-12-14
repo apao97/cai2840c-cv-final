@@ -2,7 +2,7 @@
 import { expect } from '@playwright/test';
 import { makePng } from '../helpers/png.mjs';
 
-export async function openApp(page, path = '/?debug=1') {
+export async function openApp(page, path = '/?debug=1&classic=1') {   // classic: Wave M start + full Live controls (Wave N tests use the real start)
   const errors = [];
   page.on('pageerror', (e) => errors.push(String(e)));
   await page.goto(path);

@@ -163,7 +163,7 @@ test('a finder that fails to load switches the mask off with a message', async (
   await settle(page);
   await openLab(page);
   await page.locator('#lab-fast').check();
-  await page.locator('#lab-fast-mask').check();
+  await page.locator('#lab-fast-mask').click();          // click, not check(): the failed download may switch it back off at once
   await expect(page.locator('#lab-fast-mask-error')).toHaveText(/Couldn't download the face finder|couldn't start on this device/, { timeout: 15_000 });
   await expect(page.locator('#lab-fast-mask')).not.toBeChecked();
 });

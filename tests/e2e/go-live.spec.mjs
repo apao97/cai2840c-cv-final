@@ -7,7 +7,7 @@ test('Go Live → filtered preview → shutter → Studio with the photo; every 
   test.skip(browserName !== 'chromium', 'fake camera flags are Chromium-only');
   await openApp(page);
   await expect(page.locator('#take-photo')).toHaveCount(0);                 // retired (G-D1)
-  await expect(page.locator('#go-live')).toHaveAccessibleName('Go Live');
+  await expect(page.locator('#go-live')).toHaveAccessibleName('Start Camera');   // Wave N
   await goLive(page);
   await expect(page.locator('#live-heading')).toBeFocused();
   await expect(page.locator('#announcer')).toHaveText('Camera on. Filters: Pencil.');
