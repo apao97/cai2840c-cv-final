@@ -64,8 +64,17 @@ test('Live + Fast: GPU frames keep coming, Compare is hidden; shutter saves a Fa
   // frames keep changing (animated tape noise) at the camera's size
   const h1 = await liveHash(page);
   await expect.poll(() => liveHash(page), { timeout: 5000 }).not.toBe(h1);
-  const vsize = await page.evaluate(() => { const v = document.getElementById('live-video'); const s = Math.min(1, 1280 / Math.max(v.videoWidth, v.videoHeight)); return `${Math.round(v.videoWidth * s)}x${Math.round(v.videoHeight * s)}`; });
-  expect((await liveHash(page)).startsWith(vsize + ':')).toBe(true);   // full camera size (≤ 1280), not the ~480 px worker frames
+  // Wave L: the GPU size follows the shown size and GPU speed (L.fastQuality), not the ~480 px worker frames
+  await expect.poll(async () => {
+    const vsize = await page.evaluate(() => {
+      const v = document.getElementById('live-video');
+      const edge = globalThis.__sketchStudio.state.live.fastQuality.edge;
+      const s = Math.min(1, edge / Math.max(v.videoWidth, v.videoHeight));
+      return `${Math.round(v.videoWidth * s)}x${Math.round(v.videoHeight * s)}`;
+    });
+    return (await liveHash(page)).startsWith(vsize + ':');
+  }, { timeout: 5000 }).toBe(true);
+  expect(await page.evaluate(() => globalThis.__sketchStudio.state.live.fastQuality.edge)).toBeGreaterThanOrEqual(720);
   // no worker renders in Fast mode
   await page.evaluate(() => {
     const e = globalThis.__sketchStudio.engine; globalThis.__workerRenders = 0;

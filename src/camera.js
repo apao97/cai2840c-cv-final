@@ -4,6 +4,7 @@
 // promise may never settle if the user ignores the prompt, so callers must not block on it.
 
 import { makeCanvas } from './image-input.js';
+import { CAMERA_STEPS, cameraConstraints, retryableCameraError } from './live-quality.js';
 
 // Copy: flows.md §2.3 / §4.4 (Wren, Wave G).
 export const MESSAGES = {
@@ -43,10 +44,21 @@ export async function startCamera(video, { facingMode = 'user' } = {}) {
     e.name = 'InsecureError';
     throw e;
   }
-  const stream = await navigator.mediaDevices.getUserMedia({
-    video: { facingMode, width: { ideal: 1280 }, height: { ideal: 720 } },
-    audio: false,
-  });
+  // Wave L: ask for Full HD at 30 fps first, then 720p, then 640×480, then any camera. Every value is
+  // "ideal", so most cameras just pick their closest mode; the steps catch cameras that refuse a size.
+  const tries = [...CAMERA_STEPS.map((st) => cameraConstraints(st, facingMode)), { video: { facingMode }, audio: false }];
+  let stream = null;
+  let firstErr = null;
+  for (const c of tries) {
+    try {
+      stream = await navigator.mediaDevices.getUserMedia(c);
+      break;
+    } catch (err) {
+      if (!firstErr) firstErr = err;
+      if (!retryableCameraError(err)) throw err;          // blocked / no camera: don't ask again
+    }
+  }
+  if (!stream) throw firstErr;
   try {
     video.srcObject = stream;
     video.muted = true;
@@ -85,6 +97,13 @@ export function cameraErrorActions(err) {
   }
 }
 
+/** What the camera actually delivers: { width, height, frameRate } (0 when unknown). */
+export function cameraSettings(stream) {
+  const t = stream && stream.getVideoTracks()[0];
+  const s = t && typeof t.getSettings === 'function' ? t.getSettings() : {};
+  return { width: s.width || 0, height: s.height || 0, frameRate: s.frameRate || 0 };
+}
+
 /** Facing of the live track if the browser reports it: 'user' | 'environment' | ''. */
 export function trackFacing(stream) {
   const t = stream && stream.getVideoTracks()[0];
@@ -105,6 +124,8 @@ export function grabFrame(video, canvas, maxEdge) {
   const ch = Math.max(1, Math.round(h * s));
   if (canvas.width !== cw || canvas.height !== ch) { canvas.width = cw; canvas.height = ch; }
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'medium';                 // clean downscale from 1080p (mipmapped, still cheap)
   ctx.drawImage(video, 0, 0, cw, ch);
   return ctx.getImageData(0, 0, cw, ch);
 }

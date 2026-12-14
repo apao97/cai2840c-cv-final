@@ -4,7 +4,7 @@ A camera-and-photo lab that runs **entirely in your browser**. Upload a photo or
 
 **What it does**
 - **19 styles in four groups**, each with two sliders and a Strength: Sketch (Pencil, Ink, Charcoal), Y2K (Digicam, Flash, Webcam, Glow, Glitch, Cross-process), Retro (Polaroid, Sepia, VHS, 8-bit, Comic dots, Noir) and Draft (Blueprint, Linework, Crosshatch, Stipple).
-- **Live camera** with stacks of up to 3 filters, photo capture and video recording.
+- **Live camera** with stacks of up to 3 filters, photo capture and video recording. It asks for a Full HD camera at 30 fps (falling back to 720p or less), and sizes the live picture for your screen's pixel density and your device's speed, so it stays sharp without dropping frames.
 - **Lab effects:**
   - Living grain: film grain that moves.
   - X-ray: edge and brightness views.
@@ -46,6 +46,7 @@ Save ─► toBlob / MediaRecorder ─► db.js: one IndexedDB transaction ─�
 | `src/fx/greenscreen.js`, `src/ui/lab-gs.js` | Green screen: colour key, spill removal, person cutout, new backgrounds; Lab rows |
 | `manifest.webmanifest`, `sw.js`, `icons/` | Installable app: manifest, offline service worker, icons |
 | `output.html`, `src/output.js` | Output Window for OBS Studio's Virtual Camera (Zoom, Discord) |
+| `src/live-quality.js` | Camera resolution steps, shown-size and frame-rate rules for Live picture size |
 | `src/gpu/gl-filters.js`, `src/ui/lab-fast.js` | Fast mode: WebGL 2 renderer and shaders, mask placement, Lab rows |
 | `assets/masks/heart-shades.png` | Default face mask (original art, made for this project) |
 | `src/video-fx.js`, `src/recorder.js` | Boomerang & Speed re-encoding; canvas recording |

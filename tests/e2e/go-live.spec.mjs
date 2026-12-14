@@ -12,7 +12,7 @@ test('Go Live → filtered preview → shutter → Studio with the photo; every 
   await expect(page.locator('#live-heading')).toBeFocused();
   await expect(page.locator('#announcer')).toHaveText('Camera on. Filters: Pencil.');
   const c = await page.evaluate(() => { const el = document.getElementById('live-canvas'); return { w: el.width, h: el.height, t: el.style.transform }; });
-  expect(Math.max(c.w, c.h), 'live frames ≈ 480 px').toBeLessThanOrEqual(480);
+  expect(Math.max(c.w, c.h), 'live frames sized for the screen (Wave L), never above 1280 px').toBeLessThanOrEqual(1280);
   expect(Math.max(c.w, c.h)).toBeGreaterThan(100);
   expect(c.t, 'front camera preview mirrored by CSS only').toBe('scaleX(-1)');
   expect(await page.evaluate(() => document.querySelector('main').inert), '<main> is inert while Live is open').toBe(true);

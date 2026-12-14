@@ -8,7 +8,7 @@ import { SketchEngine, MESSAGES as ENGINE_MSG } from './engine.js';
 import * as db from './db.js';
 import { loadPhoto, toBlob, imageDataToCanvas, thumbCanvas, canvasImageData, makeCanvas, drawScaled, MAX_SAVE_EDGE } from './image-input.js';
 import {
-  startCamera, stopStream, captureFrame, grabFrame, cameraErrorMessage, cameraErrorActions, cameraSupported,
+  startCamera, stopStream, captureFrame, grabFrame, cameraSettings, cameraErrorMessage, cameraErrorActions, cameraSupported,
   countCameras, trackFacing, MESSAGES as CAM,
 } from './camera.js';
 import {
@@ -25,6 +25,7 @@ import { makeLink, payloadFromHash, readRecipe, recipeFileName, recipeError, MAX
 import { videoFxSupported, makeClip } from './video-fx.js';
 import { GpuFilters, gpuSupported, faceGeometry, easeFaces, loadMaskFile, loadMaskBlob, FAST_FILTERS } from './gpu/gl-filters.js';
 import { createWipe } from './ui/wipe.js';
+import { LIVE_EDGES, FAST_EDGES, CPU_RULES, FAST_RULES, ema, capacity, shownEdge, capEdge, startEdge, newAdaptState, adapt } from './live-quality.js';
 import { createLabPanel, XRAY_LABELS } from './ui/lab-panel.js';
 
 // ---------- constants & copy ----------
@@ -34,8 +35,8 @@ const CHIP_DELAY_MS = 300;
 const SAVE_TIMEOUT_MS = 30000;
 const PAGE_SIZE = 24;
 const MAX_LAYERS = 3;
-const LIVE_EDGE = 480;              // G-contract §5 / orchestrator (f): ~480 px live frames …
-const LIVE_EDGE_SLOW = 360;         // … ~360 px once the preview is slow
+const LIVE_EDGE = 480;              // G-contract §5: default worker frame size before the camera reports …
+// … Wave L: the real size follows the shown picture (devicePixelRatio) and the frame rate (src/live-quality.js).
 const WIDE_MQ = matchMedia('(min-width: 861px), (orientation: landscape) and (max-height: 520px)');   // = styles.css §12c
 // Copy: docs/design/flows.md §4 and docs/handoffs/G-wren.md (Wren). Never show raw errors.
 const COPY = {
@@ -1321,6 +1322,8 @@ function openLive(trigger) {
   L.stamp = stampText(new Date());                     // Digicam date in Live = today (capture time)
   L.failTimes = []; L.failMsg = ''; L.transient = ''; L.stopped = false;
   L.slow = false; L.slowCount = 0; L.fastCount = 0; L.slowAnnounced = false; L.edge = LIVE_EDGE;
+  L.quality = null; L.fastQuality = null; L.sceneSig = ''; L.fastFrames = 0; L.cam = null; L.workMs = 0; L.fastMs = 0;
+  watchStage();
   L.pendingExit = false;
   newLiveSession();
   if (!L.resultCanvas) L.resultCanvas = makeCanvas(1, 1);  // recorded canvas: never shows Compare or X-ray
@@ -1436,6 +1439,9 @@ async function startLiveCamera({ switching = false } = {}) {
     const stream = await startCamera(el.liveVideo, { facingMode: L.facing });
     if (token !== L.token || !L.open) { stopStream(stream); return; }
     L.stream = stream;
+    L.cam = cameraSettings(stream);
+    setupQuality();
+    watchVideoFrames(el.liveVideo);
     const track = stream.getVideoTracks()[0];
     if (track) track.addEventListener('ended', () => { if (L.stream === stream && L.open) onCameraEnded(); });
     const facing = trackFacing(stream);
@@ -1527,8 +1533,10 @@ function stopLiveLoop(message) {
 function liveTick() {
   if (!L.loop || !L.open) return;
   if (!document.hidden) {
-    if (fastActive()) renderFast();                      // Wave I: GPU path, every display frame
-    else if (!L.busy && state.engineReady) sendLiveFrame();
+    // Wave L: only when the camera has a new frame (requestVideoFrameCallback), so a 120 Hz
+    // screen doesn't re-filter the same 30 fps camera frame four times.
+    if (fastActive()) { if (newVideoFrame()) renderFast(); }   // Wave I: GPU path
+    else if (!L.busy && state.engineReady && newVideoFrame()) sendLiveFrame();
   }
   requestAnimationFrame(liveTick);
 }
@@ -1555,10 +1563,12 @@ async function sendLiveFrame() {
     L.paletteAt = performance.now();
   }
   L.frameIndex += 1;
+  const t0 = performance.now();
   try {
     const { imageData: out, extras } = await runRender(scene, frame,
       { live: true, transfer: !keepInput, sessionId: L.sessionId, frameIndex: L.frameIndex });
     if (!L.open || token !== L.token) return;
+    L.workMs = ema(L.workMs, performance.now() - t0);
     if (extras && extras.final) L.hasFinalExtra = true;
     if (extras && extras.palette) gotPalette(extras.palette);
     applyHints(extras, true);
@@ -1611,22 +1621,94 @@ function onLiveFrameError(err) {
   if (L.failMsg !== text) { L.failMsg = text; updateStatus(); announce(text); }
 }
 
-/** Slow-device note with hysteresis: < 8 fps for 3 s → show (and use ~360 px frames); ≥ 10 fps for 5 s → hide. */
+/**
+ * Once a second (Wave L): move the processing size with the frame rate and the shown size, then
+ * the slow-device note (< 8 fps for 3 s at the smallest size → show; ≥ 10 fps for 5 s → hide).
+ * Sizes never change while recording: the recorded canvas keeps one size for the whole clip.
+ */
 function checkLiveSpeed() {
-  if (!L.open || !L.loop || !L.firstFrame || fastActive()) return;
+  if (!L.open || !L.loop || !L.firstFrame) return;
+  if (fastActive()) {
+    if (!L.fastQuality || !L.fastFrames) return;
+    L.fastFrames = 0;
+    const cap = capEdge(FAST_EDGES, { shown: liveShownEdge(), videoEdge: videoEdge(), floor: 720 });
+    if (!L.recorder) L.fastQuality = adapt(L.fastQuality, { fps: capacity(L.fastMs), ladder: FAST_EDGES, cap, rules: FAST_RULES });
+    return;
+  }
+  L.fastFrames = 0;
   const fps = engine.stats ? engine.stats.liveFps : 0;
   if (!fps) return;
-  L.slowCount = fps < 8 ? L.slowCount + 1 : 0;
+  if (L.quality && !L.recorder && L.workMs > 0) {
+    const sig = sceneSignature();
+    if (sig !== L.sceneSig) { L.sceneSig = sig; L.quality = { ...L.quality, ceiling: Infinity, low: 0, high: 0 }; }   // new filters: try bigger again
+    const cap = capEdge(LIVE_EDGES, { shown: liveShownEdge(), videoEdge: videoEdge() });
+    L.quality = adapt(L.quality, { fps: capacity(L.workMs), ladder: LIVE_EDGES, cap, rules: CPU_RULES });
+    if (L.quality.changed) L.workMs = 0;                  // measure the new size afresh
+    L.edge = L.quality.edge;
+  }
+  L.slowCount = fps < 8 && L.edge <= LIVE_EDGES[0] ? L.slowCount + 1 : 0;
   L.fastCount = fps >= 10 ? L.fastCount + 1 : 0;
   if (!L.slow && L.slowCount >= 3) {
     L.slow = true;
-    if (!L.recorder) L.edge = LIVE_EDGE_SLOW;
     if (!L.slowAnnounced) { L.slowAnnounced = true; announce(COPY.slow); }
     updateStatus();
   } else if (L.slow && L.fastCount >= 5) {
-    L.slow = false;                                       // keep the smaller frames: they are why it's fast now
+    L.slow = false;
     updateStatus();
   }
+}
+
+// --- Wave L: picture size and frame pacing ---
+/** The stage's size in CSS pixels, kept by a ResizeObserver (no layout reads in the frame loop). */
+function watchStage() {
+  if (L.stageObserver || typeof ResizeObserver !== 'function') { readStage(); return; }
+  L.stageObserver = new ResizeObserver(readStage);
+  L.stageObserver.observe(el.liveStage);
+  readStage();
+}
+function readStage() { L.boxW = el.liveStage.clientWidth || window.innerWidth; L.boxH = el.liveStage.clientHeight || window.innerHeight; }
+const videoEdge = () => Math.max(el.liveVideo.videoWidth || 0, el.liveVideo.videoHeight || 0);
+/** Long edge of the shown picture in device pixels (devicePixelRatio is read each time: moving the window between screens changes it). */
+function liveShownEdge() {
+  const v = el.liveVideo;
+  return shownEdge(v.videoWidth, v.videoHeight, L.boxW, L.boxH, Math.min(window.devicePixelRatio || 1, 3));
+}
+/** Starting sizes once the camera reports its size. */
+function setupQuality() {
+  const vw = L.cam && L.cam.width, vh = L.cam && L.cam.height;
+  const shown = vw && vh ? shownEdge(vw, vh, L.boxW, L.boxH, Math.min(window.devicePixelRatio || 1, 3)) : 0;
+  const vEdge = Math.max(vw || 0, vh || 0);
+  const cap = capEdge(LIVE_EDGES, { shown, videoEdge: vEdge });
+  const edge = L.recorder ? L.edge : startEdge(LIVE_EDGES, { cores: navigator.hardwareConcurrency || 4, memory: navigator.deviceMemory || 4, cap });
+  L.quality = newAdaptState(edge);
+  L.edge = edge;
+  L.fastQuality = newAdaptState(capEdge(FAST_EDGES, { shown, videoEdge: vEdge, floor: 720 }));
+  L.sceneSig = sceneSignature();
+}
+function sceneSignature() {
+  try { return JSON.stringify([state.stack, state.lab]); } catch (_) { return ''; }
+}
+/** Count camera frames with requestVideoFrameCallback where the browser has it. */
+function watchVideoFrames(video) {
+  L.vfSeq = 0; L.vfUsed = -1; L.vfAt = 0; L.vfStart = performance.now();
+  L.vfOn = typeof video.requestVideoFrameCallback === 'function';
+  if (!L.vfOn) return;
+  const token = L.token;
+  const cb = () => {
+    if (token !== L.token || !L.open) return;
+    L.vfSeq += 1;
+    L.vfAt = performance.now();
+    video.requestVideoFrameCallback(cb);
+  };
+  video.requestVideoFrameCallback(cb);
+}
+/** True when there is a camera frame not yet filtered. Without callbacks (or if they stall), always true. */
+function newVideoFrame() {
+  if (!L.vfOn) return true;
+  if (performance.now() - (L.vfAt || L.vfStart) > 400) return true;   // callbacks stopped: don't hold frames back
+  if (L.vfSeq === L.vfUsed) return false;
+  L.vfUsed = L.vfSeq;
+  return true;
 }
 
 // --- Adjust panel (collapsible on phones; always open on wide screens) ---
@@ -3064,7 +3146,7 @@ clipfx.back.addEventListener('click', () => {
 // ======================================================================================
 // Wave I — Fast mode: real-time GPU filters in Live + PNG face mask (src/gpu/gl-filters.js)
 // ======================================================================================
-const FAST_EDGE = 1280;          // long edge of the Live GPU render
+const FAST_EDGE = 1280;          // long edge of the Live GPU render before Wave L sizing starts
 const FAST_FACE_EDGE = 320;      // frames sent to YuNet
 const FAST_FACE_MS = 100;        // ≤ 10 face detections a second
 const FAST_MASK_URL = '/assets/masks/heart-shades.png';
@@ -3151,7 +3233,11 @@ async function maybeDetectFaces() {
 function renderFast() {
   const v = el.liveVideo;
   if (!v.videoWidth || v.readyState < 2) return;
-  const s = Math.min(1, FAST_EDGE / Math.max(v.videoWidth, v.videoHeight));
+  const t0 = performance.now();
+  // Wave L: while recording keep the recorded size; otherwise the size that fits the screen.
+  const edge = L.recorder && L.resultCanvas.width > 1 ? Math.max(L.resultCanvas.width, L.resultCanvas.height)
+    : (L.fastQuality ? L.fastQuality.edge : FAST_EDGE);
+  const s = Math.min(1, edge / Math.max(v.videoWidth, v.videoHeight));
   const w = Math.round(v.videoWidth * s), h = Math.round(v.videoHeight * s);
   const faces = stepFaces(w, h);
   if (!fastGpu.gpu.render(v, w, h, fastOpts(state.fast, faces))) return;
@@ -3162,6 +3248,8 @@ function renderFast() {
   const lc = el.liveCanvas;
   if (lc.width !== rc.width || lc.height !== rc.height) { lc.width = rc.width; lc.height = rc.height; }
   lc.getContext('2d').drawImage(rc, 0, 0);
+  L.fastFrames = (L.fastFrames || 0) + 1;
+  L.fastMs = ema(L.fastMs, performance.now() - t0);     // drawImage of the GL canvas waits for the GPU
   onLiveFrameOk();
   if (state.fast.mask.on) maybeDetectFaces();
 }

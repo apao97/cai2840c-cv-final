@@ -27,7 +27,7 @@ Polaroid is the only style whose output is larger. Rule: Polaroid may only be th
   - **Layer tray** (bottom): up to 3 layer pills in order, the selected one highlighted; each pill shows the style name and its strength; buttons to move up/down, remove; an **Add filter** pill (opens the grouped picker in a sheet). With one layer, tapping another style in the picker **swaps** it (one-filter mode); "Add" stacks it.
   - **Selected-layer controls**: Strength slider (0–100 %, labelled "Strength"), then the style's two sliders (per-style labels) and mode toggle if any.
   - **Shutter** button: captures the current camera frame at full resolution (≤ 2048 px), renders the stack, opens it in the Studio ready to save. **Exit Live** returns to Start/Studio and stops the camera tracks.
-- Performance text: live preview processes ~480 px frames; if fps < 8, show a small "Preview is simplified for speed" note (no numbers needed).
+- Performance text: live preview processes ~480 px frames (Wave L: 360–1280 px, sized for the screen and device speed, see decisions L-D2/L-D3); if fps < 8, show a small "Preview is simplified for speed" note (no numbers needed).
 - Accessibility: every control keyboard-reachable; layer list is a list with buttons labelled "Move VHS up", "Remove Glow", "Glow strength 70 percent"; announce add/remove/reorder politely; reduced-motion: no animated tray.
 - Markup/classes (Sable styles, web-platform-engineer builds): `#live` section with `.live__stage` (video hidden, canvas visible), `.layer-tray` (`<ol>`), `.layer-pill` (+ `.is-selected`), `.layer-pill__name`, `.layer-pill__strength`, `.layer-pill__actions` buttons, `.layer-add`, `.shutter`, `.live__flip`, `.live__exit`, `.live__status`; the Studio also shows the `.layer-tray` above its sliders.
 
@@ -41,7 +41,7 @@ Polaroid is the only style whose output is larger. Rule: Polaroid may only be th
 
 ## 8. Addendum — Video recording in Live mode (Allison: "let anyone take a picture or a video when live")
 - **Photo / Video switch** next to the shutter (segmented, "Photo" default). In Video the shutter becomes a red **Record** button; while recording it shows **Stop** and an elapsed timer (mm:ss) with a pulsing dot (static under reduced motion).
-- **What is recorded:** the filtered live canvas exactly as seen, with all layers baked in, via `canvas.captureStream()` + `MediaRecorder`. The recording is **not mirrored** (same rule as photos). Resolution = live preview size (≈ 480–720 px); smoothness = live preview fps. Max length **60 s**, then it stops by itself with a toast.
+- **What is recorded:** the filtered live canvas exactly as seen, with all layers baked in, via `canvas.captureStream()` + `MediaRecorder`. The recording is **not mirrored** (same rule as photos). Resolution = live preview size (≈ 480–720 px; Wave L: up to 1280 px, or 1920 px in Fast mode); smoothness = live preview fps. Max length **60 s**, then it stops by itself with a toast.
 - **Format:** first supported of `video/mp4;codecs=avc1` (Safari, newer Chrome), `video/webm;codecs=vp9`, `video/webm;codecs=vp8`, `video/webm`. If MediaRecorder is missing, hide Video with a one-line explanation.
 - **Sound:** a **Sound** toggle, **off by default**. When on, request the microphone (`getUserMedia({audio:true})`) and add its track to the recording; if denied, record silently and say so. `_headers` must allow `microphone=(self)`.
 - Changing layers or strengths **while recording** is allowed and shows in the video.
