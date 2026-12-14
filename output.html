@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LensLab Output</title>
+  <meta name="color-scheme" content="dark">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/src/output.css">
+  <script type="module" src="/src/output.js"></script>
+</head>
+<body>
+  <!-- LensLab Output (Wave K): the Live picture only, for OBS Studio's Window Capture → Virtual Camera.
+       The stream comes from the LensLab window that opened this one; nothing leaves the device. -->
+  <video id="out" autoplay muted playsinline aria-label="LensLab Live picture"></video>
+  <div class="note" id="note" role="status">
+    <p id="note-text">Waiting for LensLab Live…</p>
+    <p class="hint">Capture this window in OBS Studio (Window Capture → “LensLab Output”), then press Start Virtual Camera.</p>
+  </div>
+</body>
+</html>

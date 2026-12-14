@@ -7,6 +7,9 @@
   <meta name="description" content="LensLab Studio turns photos into pencil, ink or charcoal sketches, or gives them Y2K and retro looks like VHS, Polaroid and 8-bit, even live on your camera. Runs in your browser; nothing is uploaded.">
   <meta name="color-scheme" content="light dark">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+  <meta name="theme-color" content="#1d1d1f">
   <link rel="stylesheet" href="/src/styles.css">
   <script type="module" src="/src/app.js"></script>
 </head>
@@ -19,6 +22,12 @@
       <button type="button" id="nav-studio" data-view="studio" aria-current="page">Studio</button>
       <button type="button" id="nav-gallery" data-view="gallery">Gallery <span class="badge" id="gallery-count" hidden>0</span></button>
     </nav>
+    <button type="button" class="btn btn--plain" id="install-app" hidden>
+      <span class="icon-download" aria-hidden="true"></span><span>Install App</span>
+    </button>
+    <button type="button" class="btn btn--plain" id="open-calls" aria-haspopup="dialog">
+      <span class="icon-camera" aria-hidden="true"></span><span>Zoom &amp; Discord</span>
+    </button>
     <button type="button" class="btn btn--plain" id="open-repair" aria-haspopup="dialog">
       <span class="icon-wrench" aria-hidden="true"></span><span>Repair</span>
     </button>
@@ -198,6 +207,8 @@
     </fieldset>
     <p class="capture-mode capture-mode--note" id="capture-unsupported" hidden>Video recording isn't available in this browser. Photos still work.</p>
     <button type="button" class="live__flip" id="live-flip" aria-label="Flip camera" hidden><span class="icon-flip" aria-hidden="true"></span></button>
+    <button type="button" class="btn live__output" id="live-output" aria-describedby="live-output-help">Output Window</button>
+    <span class="visually-hidden" id="live-output-help">Opens a clean window with just the Live picture, for OBS Studio's Virtual Camera in Zoom or Discord.</span>
     <button type="button" class="live__sound" id="live-sound" aria-pressed="false" aria-label="Sound" hidden><span class="icon-sound" aria-hidden="true"></span></button>
     <p class="live__status" id="live-status" role="status" aria-live="polite"></p>
     <p class="rec-timer" id="rec-timer" role="timer" aria-label="Recording time" hidden><span id="rec-time">00:00</span><span class="rec-timer__ends" id="rec-ends" hidden> · Ends at 01:00</span></p>
@@ -378,6 +389,34 @@
     <div class="sheet__footer">
       <button type="button" class="btn" id="recipe-dialog-cancel" autofocus>Not Now</button>
       <button type="button" class="btn btn--primary" id="recipe-dialog-use">Use Recipe</button>
+    </div>
+  </dialog>
+
+  <!-- Wave K: using LensLab as a camera in Zoom and Discord -->
+  <dialog id="calls-dialog" class="sheet glass calls" aria-labelledby="calls-title">
+    <div class="sheet__header">
+      <h2 class="sheet__title" id="calls-title">Use LensLab in Zoom &amp; Discord</h2>
+      <button type="button" class="btn btn--plain" id="calls-close">Done</button>
+    </div>
+    <div class="sheet__body">
+      <p>Browsers can't add a camera to your computer by themselves, so LensLab sends its Live picture to a separate <strong>Output Window</strong>. The free, open-source <strong>OBS Studio</strong> then turns that window into a camera called <strong>OBS Virtual Camera</strong>. Everything stays on your computer.</p>
+      <ol class="calls__steps">
+        <li><strong>Install LensLab</strong> (optional; it then opens like an app and works offline).
+          <span id="calls-install-state"></span>
+          <button type="button" class="btn" id="calls-install" hidden>Install LensLab</button></li>
+        <li><strong>Go Live</strong> and choose your look. Fast mode gives the smoothest picture, and Green screen can swap your background.</li>
+        <li>Press <strong>Output Window</strong> in Live. Keep that window open and not minimised while you're in the call.</li>
+        <li>Install <strong>OBS Studio</strong> from obsproject.com. Add a source: <em>Window Capture</em> (on a Mac, <em>macOS Screen Capture</em> → Window) and pick <strong>LensLab Output</strong>. Right-click it → Transform → Fit to screen.</li>
+        <li>In OBS, press <strong>Start Virtual Camera</strong>.</li>
+        <li>In <strong>Zoom</strong>: Settings → Video → Camera → <em>OBS Virtual Camera</em>. In <strong>Discord</strong>: User Settings → Voice &amp; Video → Camera → <em>OBS Virtual Camera</em>.</li>
+      </ol>
+      <h3 class="calls__h">Good to know</h3>
+      <ul class="calls__notes">
+        <li>Choose <em>OBS Virtual Camera</em> in Zoom or Discord, not your webcam: LensLab is already using your webcam, and on Windows only one app can use it at a time.</li>
+        <li>Mac: the first time, approve OBS's camera extension in System Settings, and allow OBS to record the screen. Linux: OBS needs the v4l2loopback module.</li>
+        <li>No OBS? You can share the Output Window with screen sharing in Zoom or Discord. Others see it as a shared screen, not as your camera.</li>
+        <li>Zoom and Discord mirror your own preview, but others see you the right way round.</li>
+      </ul>
     </div>
   </dialog>
 

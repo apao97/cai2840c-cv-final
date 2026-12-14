@@ -29,6 +29,27 @@ export const FAST_FILTERS = Object.freeze([
 ]);
 const KIND_INDEX = { vhs: 0, sketch: 1, dots: 2 };
 
+function hexToRgb(hex) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || ''));
+  const n = m ? parseInt(m[1], 16) : 0;
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+/** Key colour in CbCr (0..1) and its strongest channel, as in src/fx/greenscreen.js. */
+export function keyCbCr(hex) {
+  const [r, g, b] = hexToRgb(hex).map((v) => v / 255);
+  return {
+    cb: -0.168736 * r - 0.331264 * g + 0.5 * b + 128 / 255,         // JPEG YCbCr offset, as on the worker path
+    cr: 0.5 * r - 0.418688 * g - 0.081312 * b + 128 / 255,
+    dom: g >= r && g >= b ? 1 : b >= r ? 2 : 0,
+  };
+}
+/** uv transform that covers a w×h output with a bw×bh picture (centre crop). */
+export function coverFit(bw, bh, w, h) {
+  const s = Math.max(w / bw, h / bh);
+  const sx = w / (bw * s), sy = h / (bh * s);
+  return { scale: [sx, sy], offset: [(1 - sx) / 2, (1 - sy) / 2] };
+}
+
 /** True when this browser can create a WebGL 2 context (cheap; the context is thrown away). */
 export function gpuSupported() {
   try {
@@ -99,12 +120,47 @@ uniform float u_a;         // slider 1, 0..1
 uniform float u_b;         // slider 2, 0..1
 uniform float u_strength;  // 0..1, mix with the camera picture
 uniform int u_kind;        // 0 vhs, 1 sketch, 2 dots
+// Wave K: green screen (colour key). u_gs 0 = off.
+uniform int u_gs;
+uniform vec2 u_key;        // key colour in CbCr (0..1)
+uniform int u_dom;         // key's strongest channel: 0 r, 1 g, 2 b
+uniform float u_tol, u_soft, u_spill;
+uniform int u_bgMode;      // 0 blur, 1 colour, 2 picture/video texture
+uniform vec3 u_bgColor;
+uniform sampler2D u_bg;
+uniform vec2 u_bgScale, u_bgOffset;   // cover-fit of the background texture
 in vec2 v_uv;
 out vec4 o;
 
 const vec3 LUMA = vec3(0.299, 0.587, 0.114);
 float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
-float lum(vec2 uv) { return dot(texture(u_tex, uv).rgb, LUMA); }
+vec2 cbcr(vec3 c) { return vec2(dot(c, vec3(-0.168736, -0.331264, 0.5)), dot(c, vec3(0.5, -0.418688, -0.081312))) + 128.0 / 255.0; }
+float keyAlpha(vec2 uv) {
+  float d = distance(cbcr(texture(u_tex, uv).rgb), u_key);
+  return smoothstep(u_tol, u_tol + u_soft, d);
+}
+vec4 srcTex(vec2 uv) {
+  vec4 c = texture(u_tex, uv);
+  if (u_gs == 1 && u_spill > 0.0) {
+    float cap = u_dom == 0 ? max(c.g, c.b) : u_dom == 1 ? max(c.r, c.b) : max(c.r, c.g);
+    if (u_dom == 0 && c.r > cap) c.r -= (c.r - cap) * u_spill;
+    if (u_dom == 1 && c.g > cap) c.g -= (c.g - cap) * u_spill;
+    if (u_dom == 2 && c.b > cap) c.b -= (c.b - cap) * u_spill;
+  }
+  return c;
+}
+vec3 background(vec2 uv) {
+  if (u_bgMode == 1) return u_bgColor;
+  if (u_bgMode == 2) return texture(u_bg, uv * u_bgScale + u_bgOffset).rgb;
+  vec3 s = vec3(0.0);                                   // blur: two rings of taps on the camera picture
+  for (int i = 0; i < 12; i++) {
+    float an = float(i) * 0.5235988;
+    vec2 o = vec2(cos(an), sin(an) * u_res.x / u_res.y);
+    s += texture(u_tex, uv + o * 0.035).rgb + texture(u_tex, uv + o * 0.018).rgb;
+  }
+  return s / 24.0;
+}
+float lum(vec2 uv) { return dot(srcTex(uv).rgb, LUMA); }
 float bayer4(vec2 p) {
   const float m[16] = float[16](0., 8., 2., 10., 12., 4., 14., 6., 3., 11., 1., 9., 15., 7., 13., 5.);
   ivec2 i = ivec2(mod(p, 4.0));
@@ -124,9 +180,9 @@ vec3 vhs(vec2 uv) {
   jit += bar * 0.025 * (0.2 + u_a);
   vec2 p = vec2(uv.x + jit, uv.y);
   float ca = 0.0015 + 0.007 * u_a;                          // chroma shift
-  vec3 c0 = texture(u_tex, p).rgb;
-  vec3 col = vec3(texture(u_tex, p + vec2(ca, 0.0)).r, c0.g, texture(u_tex, p - vec2(ca, 0.0)).b);
-  vec3 bl = (texture(u_tex, p + vec2(0.006, 0.0)).rgb + texture(u_tex, p - vec2(0.006, 0.0)).rgb + c0) / 3.0;
+  vec3 c0 = srcTex(p).rgb;
+  vec3 col = vec3(srcTex(p + vec2(ca, 0.0)).r, c0.g, srcTex(p - vec2(ca, 0.0)).b);
+  vec3 bl = (srcTex(p + vec2(0.006, 0.0)).rgb + srcTex(p - vec2(0.006, 0.0)).rgb + c0) / 3.0;
   float Y = dot(col, LUMA);
   col = vec3(Y) + (bl - vec3(dot(bl, LUMA))) * 1.2;        // sharp luma, bled chroma
   col = col * vec3(1.03, 1.0, 0.93) * 0.9 + 0.055;         // tape cast, lifted blacks
@@ -181,7 +237,7 @@ vec3 dots(vec2 uv) {
       vec2 c = ip + vec2(x, y);
       vec2 jitter = vec2(hash(c), hash(c + 17.31)) - 0.5;
       vec2 center = c + 0.5 + jitter * 0.7;
-      vec3 s = texture(u_tex, center * cell / u_res).rgb;
+      vec3 s = srcTex(center * cell / u_res).rgb;
       float l = dot(s, LUMA);
       s = clamp(mix(vec3(l), s, 1.0 + 0.9 * u_b), 0.0, 1.0);
       float rad = mix(0.42, 0.78, 1.0 - l) * mix(0.85, 1.15, u_b);
@@ -194,9 +250,11 @@ vec3 dots(vec2 uv) {
 }
 
 void main() {
-  vec3 src = texture(u_tex, v_uv).rgb;
+  vec3 src = srcTex(v_uv).rgb;
   vec3 fx = u_kind == 0 ? vhs(v_uv) : u_kind == 1 ? sketch(v_uv) : dots(v_uv);
-  o = vec4(mix(src, fx, u_strength), 1.0);
+  vec3 col = mix(src, fx, u_strength);
+  if (u_gs == 1) col = mix(background(v_uv), col, keyAlpha(v_uv));   // the new background stays unfiltered
+  o = vec4(col, 1.0);
 }`;
 
 const VS_MASK = `#version 300 es
@@ -272,10 +330,13 @@ export class GpuFilters {
       this.filterProg = program(gl, VS_FULL, FS_FILTER);
       this.maskProg = program(gl, VS_MASK, FS_MASK);
       this.u = {};
-      for (const n of ['u_tex', 'u_res', 'u_time', 'u_a', 'u_b', 'u_strength', 'u_kind']) this.u[n] = gl.getUniformLocation(this.filterProg, n);
+      for (const n of ['u_tex', 'u_res', 'u_time', 'u_a', 'u_b', 'u_strength', 'u_kind', 'u_gs', 'u_key', 'u_dom', 'u_tol', 'u_soft', 'u_spill',
+        'u_bgMode', 'u_bgColor', 'u_bg', 'u_bgScale', 'u_bgOffset']) this.u[n] = gl.getUniformLocation(this.filterProg, n);
       this.um = { u_mask: gl.getUniformLocation(this.maskProg, 'u_mask'), u_alpha: gl.getUniformLocation(this.maskProg, 'u_alpha') };
       this.videoTex = makeTexture(gl);
       this.maskTex = makeTexture(gl);
+      this.bgTex = makeTexture(gl);
+      this.bgW = 0; this.bgH = 0;
       this.texW = 0; this.texH = 0;
       this.emptyVao = gl.createVertexArray();
       this.maskVao = gl.createVertexArray();
@@ -303,6 +364,18 @@ export class GpuFilters {
     this._mask = { source, w: source.width, h: source.height };
     if (this.ok) this._uploadMask();
   }
+  /** Wave K: green screen picture or video frame (call each frame for a video). */
+  setBackground(source) {
+    if (!this.ok || !source) return;
+    const gl = this.gl;
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, this.bgTex);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+    this.bgW = source.videoWidth || source.width; this.bgH = source.videoHeight || source.height;
+    gl.activeTexture(gl.TEXTURE0);
+  }
+
   get maskSize() { return this._mask ? { w: this._mask.w, h: this._mask.h } : null; }
 
   _uploadMask() {
@@ -316,7 +389,7 @@ export class GpuFilters {
    * Draw one frame. source: <video> (or canvas/image) at least 2×2. w, h: output size.
    * opts.faces: [{cx, cy, eye, angle}] in output pixels; drawn only when a mask is set.
    */
-  render(source, w, h, { kind = 'vhs', a = 0.5, b = 0.5, strength = 1, time = 0, faces = [], maskAlpha = 1 } = {}) {
+  render(source, w, h, { kind = 'vhs', a = 0.5, b = 0.5, strength = 1, time = 0, faces = [], maskAlpha = 1, gs = null } = {}) {
     if (!this.ok || this.lost) return false;
     const gl = this.gl;
     if (this.canvas.width !== w || this.canvas.height !== h) { this.canvas.width = w; this.canvas.height = h; }
@@ -341,6 +414,7 @@ export class GpuFilters {
     gl.uniform1f(this.u.u_b, b);
     gl.uniform1f(this.u.u_strength, strength);
     gl.uniform1i(this.u.u_kind, KIND_INDEX[kind] ?? 0);
+    this._greenScreen(gs, w, h);
     gl.bindVertexArray(this.emptyVao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     // mask pass
@@ -376,10 +450,34 @@ export class GpuFilters {
     return true;
   }
 
+  /** Uniforms for the colour-key green screen (see FS_FILTER). gs = null switches it off. */
+  _greenScreen(gs, w, h) {
+    const gl = this.gl, u = this.u;
+    gl.uniform1i(u.u_gs, gs ? 1 : 0);
+    if (!gs) return;
+    const k = keyCbCr(gs.color);
+    gl.uniform2f(u.u_key, k.cb, k.cr);
+    gl.uniform1i(u.u_dom, k.dom);
+    gl.uniform1f(u.u_tol, (8 + gs.tolerance * 70) / 255);
+    gl.uniform1f(u.u_soft, (2 + gs.softness * 50) / 255);
+    gl.uniform1f(u.u_spill, gs.spill);
+    const tex = gs.bg === 'image' || gs.bg === 'video';
+    gl.uniform1i(u.u_bgMode, gs.bg === 'color' ? 1 : tex && this.bgW ? 2 : 0);
+    const c = hexToRgb(gs.bgColor);
+    gl.uniform3f(u.u_bgColor, c[0] / 255, c[1] / 255, c[2] / 255);
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, this.bgTex);
+    gl.uniform1i(u.u_bg, 2);
+    const f = coverFit(this.bgW || 1, this.bgH || 1, w, h);
+    gl.uniform2f(u.u_bgScale, f.scale[0], f.scale[1]);
+    gl.uniform2f(u.u_bgOffset, f.offset[0], f.offset[1]);
+    gl.activeTexture(gl.TEXTURE0);
+  }
+
   dispose() {
     const gl = this.gl;
     if (!gl) return;
-    for (const t of [this.videoTex, this.maskTex]) gl.deleteTexture(t);
+    for (const t of [this.videoTex, this.maskTex, this.bgTex]) gl.deleteTexture(t);
     gl.deleteBuffer(this.maskBuf);
     gl.deleteVertexArray(this.maskVao);
     gl.deleteVertexArray(this.emptyVao);

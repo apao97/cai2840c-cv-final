@@ -193,5 +193,5 @@
   }
 
   root.FX = root.FX || {};
-  root.FX.segment = { sceneStage: sceneStage, personMask: personMask, SIZE: SIZE, treatBg: treatBg, BG_TREATMENTS: BG_TREATMENTS };
+  root.FX.segment = { sceneStage: sceneStage, personMask: personMask, SIZE: SIZE, treatBg: treatBg, BG_TREATMENTS: BG_TREATMENTS, fullMask: fullMask };
 })(typeof self !== 'undefined' ? self : globalThis);

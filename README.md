@@ -16,6 +16,8 @@ A camera-and-photo lab that runs **entirely in your browser**. Upload a photo or
   - Colour palette: k-means main colours, plus "Looks that match" presets.
 - **Sharing:** save a look as a **recipe**, download it as a `.lenslab.json` file or copy a share link (`#r=…`; it shares settings, never photos). The same recipe runs in **Python/OpenCV** ([`python/`](python/README.md)).
 - **Boomerang & Speed:** make a new clip from a recording (forward and back, or 0.5×/2×), re-encoded on the device.
+- **Green screen:** swap your background for a blur, a colour, or your own picture or video. Use a colour key (green or blue backdrop, with spill removal) or a person cutout (no backdrop needed). It works with every filter and in Fast mode, and is saved in recipes. Picture and video files stay on your device.
+- **Desktop app and video calls:** install LensLab as an app (Chrome, Edge, Safari's Add to Dock). It then works offline. Press **Output Window** in Live, and OBS Studio's free Virtual Camera can bring the picture into Zoom and Discord. Guide: [`docs/zoom-discord.md`](docs/zoom-discord.md).
 - **Fast mode (GPU):** in Live, three WebGL 2 shaders written for this project (VHS glitch with Bayer dithering, Sketch, Pointillist) run at the display's frame rate, with an optional **PNG face mask** (your own PNG, or the built-in Heart Shades) placed from YuNet's eye landmarks. Without WebGL 2 the app keeps the regular filters.
 
 **How it's built**
@@ -41,6 +43,9 @@ Save ─► toBlob / MediaRecorder ─► db.js: one IndexedDB transaction ─�
 | `src/ui/lab-panel.js`, `src/ui/lab-h2.js`, `src/ui/lab-h3.js`, `src/ui/wipe.js` | Lab rows (Looks, Motion, People, Colour, Share) and the Compare wipe |
 | `src/ui/palette.js` | "Looks that match" rules (palette statistics → presets), as data |
 | `src/recipe-link.js` | Recipe files and `#r=` share links (deflate + base64url, 2,000-character cap) |
+| `src/fx/greenscreen.js`, `src/ui/lab-gs.js` | Green screen: colour key, spill removal, person cutout, new backgrounds; Lab rows |
+| `manifest.webmanifest`, `sw.js`, `icons/` | Installable app: manifest, offline service worker, icons |
+| `output.html`, `src/output.js` | Output Window for OBS Studio's Virtual Camera (Zoom, Discord) |
 | `src/gpu/gl-filters.js`, `src/ui/lab-fast.js` | Fast mode: WebGL 2 renderer and shaders, mask placement, Lab rows |
 | `assets/masks/heart-shades.png` | Default face mask (original art, made for this project) |
 | `src/video-fx.js`, `src/recorder.js` | Boomerang & Speed re-encoding; canvas recording |

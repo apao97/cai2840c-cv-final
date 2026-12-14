@@ -13,6 +13,7 @@
 import { createH2Rows } from './lab-h2.js';
 import { createH3Rows } from './lab-h3.js';
 import { createFastRows } from './lab-fast.js';
+import { createGreenScreenRows } from './lab-gs.js';
 
 const COPY = {
   looks: 'Looks',
@@ -108,6 +109,8 @@ export function createLabPanel(o) {
     h('ul', { class: 'lab__rows' }, grainRow, xrayRow)));
   const h2 = o.models ? createH2Rows({ h, getLab, onChange, announce, context, models: o.models }) : null;
   if (h2) content.append(...h2.groups);
+  const gsRows = o.gs ? createGreenScreenRows({ h, getLab: o.getLab, onChange: o.onChange, api: o.gs }) : null;   // Wave K
+  if (gsRows) content.append(...gsRows.groups);
   const h3 = o.h3 ? createH3Rows({ h, api: o.h3 }) : null;
   if (h3) content.append(...h3.groups);
   const fast = o.fast ? createFastRows({ h, api: o.fast }) : null;   // Wave I: first group
@@ -164,6 +167,7 @@ export function createLabPanel(o) {
     if (h2) h2.render();
     if (h3) h3.render();
     if (fast) fast.render();
+    if (gsRows) gsRows.render();
     // Counts
     const n = count();
     for (const b of buttons) {

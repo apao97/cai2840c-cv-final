@@ -41,6 +41,7 @@ var FX_SCRIPTS = [
   '/src/fx/views.js',      // H1 X-ray views
   '/src/fx/temporal.js',   // H2 ghost trails
   '/src/fx/segment.js',    // H2 person & background
+  '/src/fx/greenscreen.js', // K green screen (after segment.js: it uses the person mask)
   '/src/fx/overlays.js',   // J procedural face overlays + motion particles
   '/src/fx/face.js',       // H2 face sparkle
   '/src/fx/palette.js',    // H3 palette
@@ -277,7 +278,7 @@ function prepareScene(scene) {
 
 // True when no Lab feature is on, so the scene is just a stack (fallback without fx/scene.js).
 function isPlainScene(scene) {
-  return !(scene.split && scene.split.on) && !(scene.trails && scene.trails.on)
+  return !(scene.split && scene.split.on) && !(scene.trails && scene.trails.on) && !(scene.greenscreen && scene.greenscreen.on)
     && !(scene.overlays && scene.overlays.on) && !(scene.grain && scene.grain.living)
     && (scene.view == null || scene.view === 'final');
 }
@@ -306,7 +307,8 @@ function handleRenderScene(msg) {
     try {
       runJob(id, msg.imageData, function () {
         return self.renderScene(cvApi, msg.imageData, scene,
-          { sessionId: hasSession ? String(msg.sessionId) : null, frameIndex: frameIndex, live: live, state: state });
+          { sessionId: hasSession ? String(msg.sessionId) : null, frameIndex: frameIndex, live: live, state: state,
+            background: msg.background || null });
       });
     } finally {
       if (!hasSession) disposeState(state);     // one-off photo render: nothing to keep

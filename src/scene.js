@@ -25,6 +25,9 @@ export const TRAIL_KINDS = Object.freeze(['ghost', 'neon', 'sketch']);
 export const OVERLAY_KINDS = Object.freeze(['starburst', 'pixel', 'frame', 'spotlight',
   // Wave J: procedural kinds (src/fx/overlays.js)
   'wings', 'badges', 'viewfinder', 'streak', 'target', 'meters', 'scan', 'visor']);
+/** Wave K: green screen keying and background sources (src/fx/greenscreen.js). */
+export const GS_KEYS = Object.freeze(['chroma', 'person']);
+export const GS_BGS = Object.freeze(['blur', 'color', 'image', 'video']);
 /** Wave J: what Person & background does to the background (src/fx/segment.js). */
 export const BG_TREATMENTS = Object.freeze(['none', 'dim', 'mono', 'scan']);
 export const SIDES = Object.freeze(['background', 'person']);
@@ -37,6 +40,8 @@ export const FEATURE_DEFAULTS = Object.freeze({
   trails: Object.freeze({ on: false, kind: 'neon', decay: 60, strength: 70 }),
   overlays: Object.freeze({ on: false, kind: 'starburst', strength: 80 }),
   grain: Object.freeze({ living: false }),
+  greenscreen: Object.freeze({ on: false, key: 'chroma', color: '#00b140', tolerance: 40, softness: 30, spill: 50,
+    bg: 'color', bgColor: '#2b6cff', filterBg: true }),
 });
 
 const isObj = (v) => v != null && typeof v === 'object' && !Array.isArray(v);
@@ -53,6 +58,7 @@ export function defaultLab() {
     trails: { ...FEATURE_DEFAULTS.trails },
     overlays: { ...FEATURE_DEFAULTS.overlays },
     grain: { living: false },
+    greenscreen: { ...FEATURE_DEFAULTS.greenscreen },
     view: 'final',
   };
 }
@@ -140,6 +146,19 @@ function cleanLab(scene) {
     lab.overlays.strength = clamp100(s.overlays.strength, FEATURE_DEFAULTS.overlays.strength);
   }
   if (isObj(s.grain)) lab.grain.living = s.grain.living === true;
+  if (isObj(s.greenscreen)) {
+    const g = s.greenscreen, d = FEATURE_DEFAULTS.greenscreen;
+    const hex = (v, def) => (typeof v === 'string' && /^#[0-9a-fA-F]{6}$/.test(v) ? v.toLowerCase() : def);
+    lab.greenscreen = {
+      on: g.on === true,
+      key: GS_KEYS.includes(g.key) ? g.key : d.key,
+      color: hex(g.color, d.color),
+      tolerance: clamp100(g.tolerance, d.tolerance), softness: clamp100(g.softness, d.softness), spill: clamp100(g.spill, d.spill),
+      bg: GS_BGS.includes(g.bg) ? g.bg : d.bg,
+      bgColor: hex(g.bgColor, d.bgColor),
+      filterBg: g.filterBg !== false,
+    };
+  }
   if (VIEWS.includes(s.view)) lab.view = s.view;
   if (!lab.split.subject.length) lab.split.on = false;
   return lab;
@@ -150,14 +169,14 @@ export function countEffects(lab) {
   if (!isObj(lab)) return 0;
   return (lab.split && lab.split.on ? 1 : 0) + (lab.trails && lab.trails.on ? 1 : 0)
     + (lab.overlays && lab.overlays.on ? 1 : 0) + (lab.grain && lab.grain.living ? 1 : 0)
-    + (lab.view && lab.view !== 'final' ? 1 : 0);
+    + (lab.view && lab.view !== 'final' ? 1 : 0) + (lab.greenscreen && lab.greenscreen.on ? 1 : 0);
 }
 
 /** True when the scene only needs the plain stack (every feature off, view final). */
 export function isPlainScene(scene) {
   return !(scene.split && scene.split.on) && !(scene.trails && scene.trails.on)
     && !(scene.overlays && scene.overlays.on) && !(scene.grain && scene.grain.living)
-    && (!scene.view || scene.view === 'final');
+    && (!scene.view || scene.view === 'final') && !(scene.greenscreen && scene.greenscreen.on);
 }
 
 // ---------- migrate / normalise ----------
@@ -215,6 +234,7 @@ export function buildScene(look, { stamp = '' } = {}) {
     trails: { ...lab.trails },
     overlays: { ...lab.overlays },
     grain: { living: !!lab.grain.living },
+    greenscreen: { ...FEATURE_DEFAULTS.greenscreen, ...(lab.greenscreen || {}) },
     view: VIEWS.includes(lab.view) ? lab.view : 'final',
   };
 }
@@ -234,7 +254,7 @@ export function readScene(sceneInput, styleParams = emptyStyleParams()) {
     person: strip(scene.split.subject),
     styleParams: sp,
     lab: { split: { on: scene.split.on, feather: scene.split.feather, bg: scene.split.bg || 'none' }, trails: scene.trails,
-      overlays: scene.overlays, grain: scene.grain, view: scene.view },
+      overlays: scene.overlays, grain: scene.grain, greenscreen: scene.greenscreen, view: scene.view },
     stampText: (scene.layers.find((l) => l.params && l.params.stampText) || { params: {} }).params.stampText || '',
   };
 }

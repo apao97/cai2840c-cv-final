@@ -1171,7 +1171,8 @@ async function runRender(scene, imageData, opts = {}) {
       : await engine.renderStack(layers, imageData, opts);
     return { imageData: imageOut, extras: null };
   }
-  const out = await engine.renderScene(scene, imageData, opts);
+  const bg = gsBackgroundFrame(scene.greenscreen, imageData.width, imageData.height);   // Wave K
+  const out = await engine.renderScene(scene, imageData, bg ? { ...opts, background: bg } : opts);
   return { imageData: out.imageData, extras: out.extras || null };
 }
 
@@ -2741,6 +2742,11 @@ function recipeSummary(scene, name) {
   if (scene.overlays.on) fx.push(`Face sparkle (${KIND_LABEL[scene.overlays.kind]})`);
   if (scene.trails.on) fx.push(`Ghost trails (${KIND_LABEL[scene.trails.kind]})`);
   if (scene.grain.living) fx.push('Living grain');
+  if (scene.greenscreen && scene.greenscreen.on) {
+    const g = scene.greenscreen;
+    const bgName = { blur: 'blurred background', color: 'colour background', image: 'your own picture, not included in the recipe', video: 'your own video, not included in the recipe' }[g.bg];
+    fx.push(`Green screen (${g.key === 'person' ? 'person cutout' : 'colour key'}, ${bgName})`);
+  }
   rows.push(['Effects', `Effects: ${fx.length ? fx.join(', ') : 'none'}`]);
   let bytes = 0;
   for (const f of ['split', 'overlays']) if (scene[f].on && models.status(FINDER_FOR[f]).state !== 'ready') bytes += MODEL_BYTES[FINDER_FOR[f]];
@@ -3102,7 +3108,8 @@ function loadFastMask() {
 const fastLabel = (kind) => `${(FAST_FILTERS.find((f) => f.id === kind) || FAST_FILTERS[0]).label} (Fast)`;
 /** What a Fast photo or video saves as its "layers" (unknown style ids: no Edit Again). */
 const fastLayers = (f = state.fast) => [{ style: `fast-${f.kind}`, params: { detail: f.a, contrast: f.b }, strength: f.strength }];
-const fastOpts = (f, faces) => ({ kind: f.kind, a: f.a / 100, b: f.b / 100, strength: f.strength / 100, time: performance.now() / 1000, faces });
+const fastOpts = (f, faces) => ({ kind: f.kind, a: f.a / 100, b: f.b / 100, strength: f.strength / 100, time: performance.now() / 1000, faces,
+  gs: fastGreenScreen() });
 
 /** Faces for this frame, in output pixels: ease toward the latest detection; drop after 0.5 s unseen. */
 function stepFaces(w, h) {
@@ -3249,6 +3256,154 @@ const fastApi = {
   announce: (t) => announce(t),
 };
 
+// ======================================================================================
+// Wave K — Green screen: background picture / video files and the frame sent with each render
+// ======================================================================================
+const GS_IMAGE_MAX = 15 * 1024 * 1024;
+const GS_VIDEO_MAX = 60 * 1024 * 1024;
+const gsMedia = { image: null, imageName: '', video: null, videoName: '', videoUrl: '', canvas: null };
+
+async function setGsImage(blob, name) {
+  const bmp = await createImageBitmap(blob);
+  if (gsMedia.image && gsMedia.image.close) gsMedia.image.close();
+  gsMedia.image = bmp;
+  gsMedia.imageName = name || 'your picture';
+}
+async function setGsVideo(blob, name) {
+  const v = document.createElement('video');
+  v.muted = true; v.loop = true; v.playsInline = true; v.preload = 'auto';
+  const url = URL.createObjectURL(blob);
+  v.src = url;
+  await new Promise((resolve, reject) => {
+    v.addEventListener('loadeddata', resolve, { once: true });
+    v.addEventListener('error', () => reject(new Error('decode')), { once: true });
+  });
+  if (gsMedia.video) { gsMedia.video.pause(); URL.revokeObjectURL(gsMedia.videoUrl); }
+  gsMedia.video = v; gsMedia.videoUrl = url; gsMedia.videoName = name || 'your video';
+  v.play().catch(() => {});
+}
+/** Picture/video backgrounds stay on this device (IndexedDB), like the gallery. */
+async function restoreGsMedia(settings) {
+  try { if (settings.gsImage instanceof Blob) await setGsImage(settings.gsImage, settings.gsImageName); } catch (_) { /* gone */ }
+  try { if (settings.gsVideo instanceof Blob) await setGsVideo(settings.gsVideo, settings.gsVideoName); } catch (_) { /* gone */ }
+}
+
+/** The background source drawn to cover w×h, as ImageData; null for blur / colour / no file. */
+function gsBackgroundFrame(gs, w, h) {
+  if (!gs || !gs.on) return null;
+  const src = gs.bg === 'image' ? gsMedia.image : gs.bg === 'video' ? gsMedia.video : null;
+  if (!src) return null;
+  const sw = src.videoWidth || src.width, sh = src.videoHeight || src.height;
+  if (!sw || !sh) return null;
+  if (!gsMedia.canvas) gsMedia.canvas = makeCanvas(1, 1);
+  const c = gsMedia.canvas;
+  if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+  const s = Math.max(w / sw, h / sh);                         // cover
+  const dw = sw * s, dh = sh * s;
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(src, (w - dw) / 2, (h - dh) / 2, dw, dh);
+  return ctx.getImageData(0, 0, w, h);
+}
+
+const gsApi = {
+  context: () => ({ live: L.open, fast: !!(L.open && state.fast.on && fastGpu.supported) }),
+  media: () => ({ image: gsMedia.image ? gsMedia.imageName : '', video: gsMedia.video ? gsMedia.videoName : '' }),
+  chooseImage: async (file) => {
+    if (!/^image\/(jpeg|png|webp)$/.test(file.type)) return { error: 'imageType' };
+    if (file.size > GS_IMAGE_MAX) return { error: 'imageSize' };
+    try { await setGsImage(file, file.name); } catch (_) { return { error: 'decode' }; }
+    db.setSetting('gsImage', file).catch(() => {});
+    db.setSetting('gsImageName', file.name.slice(0, 120)).catch(() => {});
+    gpuBgDirty = true;
+    return { ok: true };
+  },
+  chooseVideo: async (file) => {
+    if (!/^video\//.test(file.type) || !document.createElement('video').canPlayType(file.type)) return { error: 'videoType' };
+    if (file.size > GS_VIDEO_MAX) return { error: 'videoSize' };
+    try { await setGsVideo(file, file.name); } catch (_) { return { error: 'decode' }; }
+    db.setSetting('gsVideo', file).catch(() => {});
+    db.setSetting('gsVideoName', file.name.slice(0, 120)).catch(() => {});
+    return { ok: true };
+  },
+  models,
+  announce: (t) => announce(t),
+};
+let gpuBgDirty = true;
+
+/** Fast mode (GPU) green screen options: colour key only; picture/video/colour/blur backgrounds. */
+function fastGreenScreen() {
+  const g = state.lab.greenscreen;
+  if (!g || !g.on) return null;
+  const src = g.bg === 'image' ? gsMedia.image : g.bg === 'video' ? gsMedia.video : null;
+  if (src && fastGpu.gpu && (g.bg === 'video' || gpuBgDirty)) { fastGpu.gpu.setBackground(src); gpuBgDirty = false; }
+  return {
+    color: g.color, tolerance: g.tolerance / 100, softness: g.softness / 100, spill: g.spill / 100,
+    // Fast mode keys by colour, so a blurred backdrop would just be blurred green: use the colour
+    bg: g.bg === 'blur' || ((g.bg === 'image' || g.bg === 'video') && !src) ? 'color' : g.bg, bgColor: g.bgColor,
+  };
+}
+
+// ======================================================================================
+// Wave K — Desktop app (installable PWA) and the Output window for Zoom & Discord
+// ======================================================================================
+// Service worker: the installed app starts and works offline. Not in ?debug=1 test runs, where
+// it would serve cached files around Playwright's network mocks.
+if ('serviceWorker' in navigator && !DEBUG && location.protocol === 'https:') {
+  addEventListener('load', () => { navigator.serviceWorker.register('/sw.js').catch((err) => console.warn('service worker', err)); });
+}
+
+const installUi = {
+  header: document.getElementById('install-app'),
+  dialogBtn: document.getElementById('calls-install'),
+  state: document.getElementById('calls-install-state'),
+  prompt: null,
+};
+const isInstalled = () => matchMedia('(display-mode: standalone)').matches || matchMedia('(display-mode: window-controls-overlay)').matches
+  || navigator.standalone === true;
+function syncInstall() {
+  const can = !!installUi.prompt && !isInstalled();
+  installUi.header.hidden = !can;
+  installUi.dialogBtn.hidden = !can;
+  installUi.state.textContent = isInstalled() ? 'LensLab is installed.'
+    : can ? '' : 'In Chrome or Edge, use the install icon in the address bar, or the browser menu → Install LensLab. In Safari on a Mac: File → Add to Dock.';
+}
+addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installUi.prompt = e; syncInstall(); });
+addEventListener('appinstalled', () => { installUi.prompt = null; syncInstall(); announce('LensLab is installed.'); });
+async function installApp() {
+  const p = installUi.prompt;
+  if (!p) return;
+  installUi.prompt = null;
+  p.prompt();
+  try { const r = await p.userChoice; if (r && r.outcome === 'accepted') announce('Installing LensLab.'); } catch (_) { /* ignore */ }
+  syncInstall();
+}
+installUi.header.addEventListener('click', installApp);
+installUi.dialogBtn.addEventListener('click', installApp);
+
+const calls = { dialog: document.getElementById('calls-dialog'), open: document.getElementById('open-calls'), close: document.getElementById('calls-close') };
+calls.open.addEventListener('click', () => { syncInstall(); calls.dialog.showModal(); calls.close.focus(); });
+calls.close.addEventListener('click', () => calls.dialog.close());
+calls.dialog.addEventListener('close', () => calls.open.focus());
+syncInstall();
+
+// Output window: the recorded Live canvas (no Compare, no X-ray), as a 30 fps stream for another
+// window of this site. Unmirrored, which is what Zoom and Discord expect from a camera.
+let outputStream = null;
+window.lenslabOutput = {
+  live: () => !!(L.open && L.firstFrame && L.resultCanvas),
+  stream: () => {
+    if (!L.open || !L.resultCanvas || typeof L.resultCanvas.captureStream !== 'function') return null;
+    if (!outputStream || outputStream.getVideoTracks().every((t) => t.readyState === 'ended')) outputStream = L.resultCanvas.captureStream(30);
+    return outputStream;
+  },
+};
+const liveOutputBtn = document.getElementById('live-output');
+liveOutputBtn.addEventListener('click', () => {
+  const w = window.open('/output.html', 'lenslab-output', 'popup,width=1280,height=760');
+  if (!w) { toast('Allow pop-ups for this site to open the Output Window.', { error: true }); return; }
+  announce('Output Window opened. Capture it in OBS Studio and press Start Virtual Camera.');
+});
+
 labPanel = createLabPanel({
   section: el.labSection,
   sheet: el.labSheet,
@@ -3265,6 +3420,7 @@ labPanel = createLabPanel({
   models,
   h3: h3Api,
   fast: fastApi,
+  gs: gsApi,
   onChange: (lab, what) => {
     if (what === 'split') onSplitChanged();
     if (what === 'split' || what === 'overlays') { state.hints = { noPerson: false, noFace: false }; renderBadges(); }
@@ -3283,6 +3439,8 @@ async function init() {
     state.settings = await db.getSettings();
     restorePrefs(state.settings);
     restoreFast(state.settings.fast);                    // Wave I
+    restoreGsMedia(state.settings).then(() => { labPanel.render(); if (state.lab.greenscreen.on) filtersChanged(); });   // Wave K
+    if (state.lab.greenscreen.on && state.lab.greenscreen.key === 'person') models.ensure('pphumanseg').then(filtersChanged, () => { state.lab.greenscreen.key = 'chroma'; labPanel.render(); });
     if (state.fast.on && state.fast.mask.on) models.ensure('yunet').catch(() => { state.fast.mask.on = false; labPanel.render(); });
     if (state.settings.labOpen === true) labPanel.setSectionOpen(true);
     // Finders switched on last time load quietly from the browser cache (H-D7).

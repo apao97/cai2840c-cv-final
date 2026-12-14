@@ -111,7 +111,16 @@
     if (!ctx.state) ctx = Object.assign({}, ctx, { state: {} });
     const extras = {};
     const phase = phaseFor(scene, ctx);
-    let img = stageLayers(cv, imageData, scene, ctx, extras, phase);
+    // Wave K: green screen. Keyed on the camera picture before anything else; the new background is
+    // composited before the filters ("Filters on the background too") or right after them.
+    const gsOn = scene.greenscreen && scene.greenscreen.on;
+    const gsMod = gsOn && root.FX && root.FX.greenscreen;
+    const gs = gsMod ? gsMod.prepare(cv, imageData, scene.greenscreen, ctx) : null;
+    if (gsOn) extras.greenscreen = gs ? 'on' : 'waiting';
+    const before = gs && scene.greenscreen.filterBg !== false;
+    const source = before ? gsMod.composite(gs.fg, gs.alpha, gs.bg) : gs ? gs.fg : imageData;
+    let img = stageLayers(cv, source, scene, ctx, extras, phase);
+    if (gs && !before) img = gsMod.composite(img, gs.alpha, gs.bg);
     img = stageTrails(cv, img, scene, Object.assign({}, ctx, { input: imageData }), extras);
     img = stageOverlays(cv, img, scene, ctx, extras);
     if (img === imageData) img = copyOf(imageData);   // never hand back the input object

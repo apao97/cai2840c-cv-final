@@ -1579,6 +1579,30 @@ input[type="range"].wipe__handle:focus-visible::-moz-range-thumb { box-shadow: 0
 .split-bg .segmented__option label { width: 100%; justify-content: center; text-align: center; }
 .field__label { margin: 0 0 var(--sp-1); font: 500 var(--fs-footnote, var(--fs-caption))/1.3 var(--font); }
 
+/* ---- K. Green screen, install, Zoom & Discord ---- */
+.gs-key, .gs-bg { width: 100%; }
+.gs-key .segmented__option, .gs-bg .segmented__option { flex: 1 1 0; }
+.gs-key .segmented__option label, .gs-bg .segmented__option label { width: 100%; justify-content: center; text-align: center; }
+.gs-bg .segmented__option[hidden] { display: none; }
+.gs-chroma { display: grid; gap: var(--sp-3); }
+.gs-chroma[hidden] { display: none; }
+.colour-input {
+  inline-size: 44px; block-size: 32px; padding: 2px; border-radius: var(--radius-s, 8px);
+  border: 1px solid var(--separator, rgb(128 128 128 / 0.4)); background: var(--bg-solid); cursor: pointer;
+}
+.colour-input:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+.icon-download { position: relative; display: inline-block; width: 18px; height: 18px; }
+.icon-download::before { content: ""; position: absolute; left: 8px; top: 1px; width: 2px; height: 10px; background: currentColor; }
+.icon-download::after {
+  content: ""; position: absolute; left: 4px; top: 6px; width: 7px; height: 7px;
+  border-right: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: rotate(45deg);
+}
+.live__output { margin-inline-start: var(--sp-2); }
+.calls__steps { margin: 0; padding-inline-start: 1.4em; display: grid; gap: var(--sp-3); }
+.calls__steps li > .btn { display: inline-flex; margin-top: var(--sp-2); }
+.calls__h { margin: 0; font: 600 var(--fs-headline, 1.0625rem)/1.3 var(--font); }
+.calls__notes { margin: 0; padding-inline-start: 1.2em; display: grid; gap: var(--sp-2); color: var(--text-2); }
+
 /* ---- H.10 Colour palette and Looks that match ---- */
 .palette-from { width: 100%; }
 .palette { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }

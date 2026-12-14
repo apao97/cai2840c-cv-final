@@ -123,6 +123,8 @@ test.describe('axe', () => {
     const where = await openLab(page, { live: true });
     await sw(page, 'trails').check();
     await expect(page.locator('#lab-trails-controls')).toBeVisible();
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.waitForTimeout(400);                           // let colour transitions finish before axe measures
     const bad = await page.evaluate(async (s) => {
       const r = await globalThis.axe.run(document.querySelector(s), { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'] } });
       return r.violations.filter((v) => ['serious', 'critical'].includes(v.impact)).map((v) => ({ id: v.id, nodes: v.nodes.map((n) => n.target.join(' ')).slice(0, 4) }));

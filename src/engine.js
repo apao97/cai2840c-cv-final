@@ -318,6 +318,7 @@ export class SketchEngine extends EventTarget {
       sessionId: opts.sessionId != null ? String(opts.sessionId) : null,
       frameIndex: Number.isFinite(opts.frameIndex) ? Math.max(0, Math.floor(opts.frameIndex)) : 0,
       imageData: copyImage(imageData, transfer), timeoutMs, supersede,
+      background: opts.background || null,          // Wave K: green screen picture/video frame (transferred)
     });
   }
 
@@ -454,12 +455,12 @@ export class SketchEngine extends EventTarget {
       ? { type: 'detectFaces', id: job.id, imageData: job.imageData }
       : job.kind === 'renderScene'
       ? { type: 'renderScene', id: job.id, scene: job.scene, imageData: job.imageData, live: job.live,
-          sessionId: job.sessionId, frameIndex: job.frameIndex }
+          sessionId: job.sessionId, frameIndex: job.frameIndex, background: job.background || null }
       : job.kind === 'renderStack'
         ? { type: 'renderStack', id: job.id, layers: job.layers, imageData: job.imageData, live: job.live }
         : { type: 'render', id: job.id, style: job.style, params: job.params, imageData: job.imageData };
     try {
-      this._worker.postMessage(msg, [job.imageData.data.buffer]);
+      this._worker.postMessage(msg, job.background ? [job.imageData.data.buffer, job.background.data.buffer] : [job.imageData.data.buffer]);
     } catch (err) {
       clearTimeout(job.timer);
       this._current = null;
@@ -467,6 +468,7 @@ export class SketchEngine extends EventTarget {
       this._pump();
     }
     job.imageData = null;                 // buffer is detached now
+    job.background = null;
   }
 
   _onTimeout(job) {
