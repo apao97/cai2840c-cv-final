@@ -14,6 +14,7 @@ import { createH2Rows } from './lab-h2.js';
 import { createH3Rows } from './lab-h3.js';
 import { createFastRows } from './lab-fast.js';
 import { createGreenScreenRows } from './lab-gs.js';
+import { createMeshRows } from './lab-mesh.js';
 
 const COPY = {
   looks: 'Looks',
@@ -60,6 +61,7 @@ function h(tag, props = {}, ...kids) {
  * @param {() => void} [o.beforeSheetOpen]               e.g. close Adjust (never both open)
  * @param {object} [o.models]  finder API for H2 rows: {status(name), ensure(name), cancel(name)}
  * @param {object} [o.h3]      API for the H3 rows (Colour palette, Recipes): see ui/lab-h3.js
+ * @param {object} [o.mesh]    API for the Face tracking rows (Wave M): see ui/lab-mesh.js
  * @param {object} [o.fast]    API for the Fast mode rows (GPU filters, PNG face mask): see ui/lab-fast.js
  */
 export function createLabPanel(o) {
@@ -111,6 +113,8 @@ export function createLabPanel(o) {
   if (h2) content.append(...h2.groups);
   const gsRows = o.gs ? createGreenScreenRows({ h, getLab: o.getLab, onChange: o.onChange, api: o.gs }) : null;   // Wave K
   if (gsRows) content.append(...gsRows.groups);
+  const meshRows = o.mesh ? createMeshRows({ h, getLab: o.getLab, onChange: o.onChange, api: o.mesh }) : null;   // Wave M
+  if (meshRows) content.append(...meshRows.groups);
   const h3 = o.h3 ? createH3Rows({ h, api: o.h3 }) : null;
   if (h3) content.append(...h3.groups);
   const fast = o.fast ? createFastRows({ h, api: o.fast }) : null;   // Wave I: first group
@@ -168,6 +172,7 @@ export function createLabPanel(o) {
     if (h3) h3.render();
     if (fast) fast.render();
     if (gsRows) gsRows.render();
+    if (meshRows) meshRows.render();
     // Counts
     const n = count();
     for (const b of buttons) {

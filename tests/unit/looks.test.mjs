@@ -152,7 +152,7 @@ test('Living grain: phase > 0 changes the listed styles, is deterministic per ph
 
 test('Living grain: styles without animated grain ignore the phase (incl. Polaroid paper, Blueprint mottling)', () => {
   const still = Object.keys(STYLES).filter((id) => !LIVING.includes(id));
-  assert.deepEqual(still.sort(), ['blueprint', 'charcoal', 'crossprocess', 'crosshatch', 'flash', 'glow', 'ink', 'linework', 'pencil', 'pixel', 'polaroid'].sort());
+  assert.deepEqual(still.sort(), ['blueprint', 'charcoal', 'crossprocess', 'crosshatch', 'flash', 'glow', 'ink', 'linework', 'none', 'pencil', 'pixel', 'polaroid'].sort());
   for (const id of still) assert.ok(same(run(id, { phase: 0 }), run(id, { phase: 7 })), `${id} changed with phase`);
 });
 

@@ -189,6 +189,7 @@ export class SketchEngine extends EventTarget {
           if (job.stale) job.reject(namedError('StaleRenderError', 'Superseded by a newer render'));
           else if (job.kind === 'renderScene') job.resolve({ imageData: msg.imageData, extras: msg.extras || null });
           else if (job.kind === 'detectFaces') job.resolve(Array.isArray(msg.faces) ? msg.faces : null);
+          else if (job.kind === 'personMask') job.resolve(msg.mask ? { mask: msg.mask, size: msg.size } : null);
           else job.resolve(msg.imageData);
           this._pump();
         } else if (msg.fatal) {
@@ -328,6 +329,16 @@ export class SketchEngine extends EventTarget {
    * null when the face finder isn't loaded (call loadModel('yunet') first). Never supersedes
    * renders; callers keep one request in flight. The frame's buffer is transferred.
    */
+  /**
+   * Wave M: person probabilities for Fast mode's green screen. → {mask: Uint8Array(size*size), size}
+   * (255 = person), or null when the person finder isn't loaded. Nothing is kept by the worker.
+   */
+  personMask(imageData, opts = {}) {
+    if (this.state === 'failed') return Promise.reject(namedError('EngineLoadError', MESSAGES.unavailable));
+    const timeoutMs = opts.timeoutMs != null ? opts.timeoutMs : LIVE_TIMEOUT_MS;
+    return this._enqueue({ kind: 'personMask', live: false, imageData: copyImage(imageData, true), timeoutMs, supersede: false });
+  }
+
   detectFaces(imageData, opts = {}) {
     if (this.state === 'failed') return Promise.reject(namedError('EngineLoadError', MESSAGES.unavailable));
     const timeoutMs = opts.timeoutMs != null ? opts.timeoutMs : LIVE_TIMEOUT_MS;
@@ -451,8 +462,8 @@ export class SketchEngine extends EventTarget {
     const job = this._queue.shift();
     this._current = job;
     job.timer = setTimeout(() => this._onTimeout(job), job.timeoutMs);
-    const msg = job.kind === 'detectFaces'
-      ? { type: 'detectFaces', id: job.id, imageData: job.imageData }
+    const msg = job.kind === 'detectFaces' || job.kind === 'personMask'
+      ? { type: job.kind, id: job.id, imageData: job.imageData }
       : job.kind === 'renderScene'
       ? { type: 'renderScene', id: job.id, scene: job.scene, imageData: job.imageData, live: job.live,
           sessionId: job.sessionId, frameIndex: job.frameIndex, background: job.background || null }

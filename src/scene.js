@@ -8,6 +8,7 @@
 //     trails:   {on, kind, decay, strength}            Ghost trails (H2)
 //     overlays: {on, kind, strength}                   Face sparkle (H2)
 //     grain:    {living}                               Living grain (H1)
+//     mesh:     {on, kind, strength}                   Face mesh effects (Wave M; drawn on the page)
 //     view:     'final' | 'edges' | 'luma' }           X-ray (H1; never saved, recorded or shared)
 // Missing blocks = off, so every older saved item / stack is a valid Scene.
 //
@@ -27,6 +28,8 @@ export const OVERLAY_KINDS = Object.freeze(['starburst', 'pixel', 'frame', 'spot
   'wings', 'badges', 'viewfinder', 'streak', 'target', 'meters', 'scan', 'visor']);
 /** Wave K: green screen keying and background sources (src/fx/greenscreen.js). */
 export const GS_KEYS = Object.freeze(['chroma', 'person']);
+/** Wave M: face mesh effects (src/mesh-fx.js). */
+export const MESH_KINDS = Object.freeze(['paint', 'points', 'mouth', 'eyes']);
 export const GS_BGS = Object.freeze(['blur', 'color', 'image', 'video']);
 /** Wave J: what Person & background does to the background (src/fx/segment.js). */
 export const BG_TREATMENTS = Object.freeze(['none', 'dim', 'mono', 'scan']);
@@ -40,8 +43,9 @@ export const FEATURE_DEFAULTS = Object.freeze({
   trails: Object.freeze({ on: false, kind: 'neon', decay: 60, strength: 70 }),
   overlays: Object.freeze({ on: false, kind: 'starburst', strength: 80 }),
   grain: Object.freeze({ living: false }),
+  mesh: Object.freeze({ on: false, kind: 'paint', strength: 80 }),
   greenscreen: Object.freeze({ on: false, key: 'chroma', color: '#00b140', tolerance: 40, softness: 30, spill: 50,
-    bg: 'color', bgColor: '#2b6cff', filterBg: true }),
+    wrap: 40, bg: 'color', bgColor: '#2b6cff', filterBg: true }),
 });
 
 const isObj = (v) => v != null && typeof v === 'object' && !Array.isArray(v);
@@ -58,6 +62,7 @@ export function defaultLab() {
     trails: { ...FEATURE_DEFAULTS.trails },
     overlays: { ...FEATURE_DEFAULTS.overlays },
     grain: { living: false },
+    mesh: { ...FEATURE_DEFAULTS.mesh },
     greenscreen: { ...FEATURE_DEFAULTS.greenscreen },
     view: 'final',
   };
@@ -146,6 +151,11 @@ function cleanLab(scene) {
     lab.overlays.strength = clamp100(s.overlays.strength, FEATURE_DEFAULTS.overlays.strength);
   }
   if (isObj(s.grain)) lab.grain.living = s.grain.living === true;
+  if (isObj(s.mesh)) {
+    lab.mesh.on = s.mesh.on === true;
+    if (MESH_KINDS.includes(s.mesh.kind)) lab.mesh.kind = s.mesh.kind;
+    lab.mesh.strength = clamp100(s.mesh.strength, FEATURE_DEFAULTS.mesh.strength);
+  }
   if (isObj(s.greenscreen)) {
     const g = s.greenscreen, d = FEATURE_DEFAULTS.greenscreen;
     const hex = (v, def) => (typeof v === 'string' && /^#[0-9a-fA-F]{6}$/.test(v) ? v.toLowerCase() : def);
@@ -154,6 +164,7 @@ function cleanLab(scene) {
       key: GS_KEYS.includes(g.key) ? g.key : d.key,
       color: hex(g.color, d.color),
       tolerance: clamp100(g.tolerance, d.tolerance), softness: clamp100(g.softness, d.softness), spill: clamp100(g.spill, d.spill),
+      wrap: clamp100(g.wrap, d.wrap),
       bg: GS_BGS.includes(g.bg) ? g.bg : d.bg,
       bgColor: hex(g.bgColor, d.bgColor),
       filterBg: g.filterBg !== false,
@@ -169,7 +180,8 @@ export function countEffects(lab) {
   if (!isObj(lab)) return 0;
   return (lab.split && lab.split.on ? 1 : 0) + (lab.trails && lab.trails.on ? 1 : 0)
     + (lab.overlays && lab.overlays.on ? 1 : 0) + (lab.grain && lab.grain.living ? 1 : 0)
-    + (lab.view && lab.view !== 'final' ? 1 : 0) + (lab.greenscreen && lab.greenscreen.on ? 1 : 0);
+    + (lab.view && lab.view !== 'final' ? 1 : 0) + (lab.greenscreen && lab.greenscreen.on ? 1 : 0)
+    + (lab.mesh && lab.mesh.on ? 1 : 0);
 }
 
 /** True when the scene only needs the plain stack (every feature off, view final). */
@@ -234,6 +246,7 @@ export function buildScene(look, { stamp = '' } = {}) {
     trails: { ...lab.trails },
     overlays: { ...lab.overlays },
     grain: { living: !!lab.grain.living },
+    mesh: { ...FEATURE_DEFAULTS.mesh, ...(lab.mesh || {}) },
     greenscreen: { ...FEATURE_DEFAULTS.greenscreen, ...(lab.greenscreen || {}) },
     view: VIEWS.includes(lab.view) ? lab.view : 'final',
   };
@@ -254,7 +267,7 @@ export function readScene(sceneInput, styleParams = emptyStyleParams()) {
     person: strip(scene.split.subject),
     styleParams: sp,
     lab: { split: { on: scene.split.on, feather: scene.split.feather, bg: scene.split.bg || 'none' }, trails: scene.trails,
-      overlays: scene.overlays, grain: scene.grain, greenscreen: scene.greenscreen, view: scene.view },
+      overlays: scene.overlays, grain: scene.grain, mesh: scene.mesh, greenscreen: scene.greenscreen, view: scene.view },
     stampText: (scene.layers.find((l) => l.params && l.params.stampText) || { params: {} }).params.stampText || '',
   };
 }

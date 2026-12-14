@@ -356,9 +356,29 @@ function handleDetectFaces(msg) {
   }
 }
 
+// Wave M: person probabilities for Fast mode's GPU green screen. {type:'personMask', id, imageData}
+// → {type:'result', id, mask: Uint8Array(192*192) | null, size:192}. Nothing is kept.
+function handlePersonMask(msg) {
+  if (!cvReady) {
+    self.postMessage({ type: 'error', id: msg.id, message: 'The image engine is still loading.' });
+    return;
+  }
+  try {
+    var seg = self.FX && self.FX.segment;
+    var prob = seg && typeof seg.personMask === 'function' ? seg.personMask(cvApi, msg.imageData) : null;
+    if (!prob) { self.postMessage({ type: 'result', id: msg.id, mask: null, size: 0 }); return; }
+    var mask = new Uint8Array(prob.length);
+    for (var i = 0; i < prob.length; i++) mask[i] = Math.round(prob[i] * 255);
+    self.postMessage({ type: 'result', id: msg.id, mask: mask, size: Math.round(Math.sqrt(prob.length)) }, [mask.buffer]);
+  } catch (err) {
+    self.postMessage({ type: 'error', id: msg.id, message: 'Person finding failed: ' + String(err && err.message ? err.message : err) });
+  }
+}
+
 // Non-render messages: resetSession, loadModel, cancelModel. Unknown types are ignored.
 function handleControl(msg) {
   if (msg.type === 'detectFaces') { handleDetectFaces(msg); return; }
+  if (msg.type === 'personMask') { handlePersonMask(msg); return; }
   if (msg.type === 'resetSession') { resetSession(String(msg.sessionId)); return; }
   if (msg.type === 'cancelModel') { if (self.FX.models) self.FX.models.cancel(msg.model); return; }
   if (msg.type === 'loadModel') {

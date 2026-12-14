@@ -92,23 +92,51 @@
     return { cx: cx, cy: cy, eye: eye, angle: angle, re: f.re, le: f.le, nose: f.nose || { x: cx, y: cy + eye * 0.6 } };
   }
 
-  /** EMA-smooth live geometries, matching faces by nearest centre. */
-  function smooth(prev, next) {
-    if (!prev || !prev.length) return next;
-    return next.map(function (g) {
-      var best = null, bestD = Infinity;
-      prev.forEach(function (p) { var d2 = Math.hypot(p.cx - g.cx, p.cy - g.cy); if (d2 < bestD) { bestD = d2; best = p; } });
-      if (!best || bestD > g.eye * 1.5) return g;
-      function mix(a, b) { return a * 0.5 + b * 0.5; }
-      var da = g.angle - best.angle;
+  // Wave M: One Euro filter (Casiez et al. 2012): steady when still, quick when moving.
+  function OneEuro(minCutoff, beta) { this.mc = minCutoff; this.b = beta; this.x = null; this.dx = 0; this.t = null; }
+  OneEuro.prototype.filter = function (x, t) {
+    if (this.x == null || !(t > this.t)) { this.x = x; this.t = t; this.dx = 0; return x; }
+    var dt = Math.min(0.5, t - this.t);
+    var a = function (c) { var r = 2 * Math.PI * c * dt; return r / (r + 1); };
+    this.dx += a(1) * ((x - this.x) / dt - this.dx);
+    this.x += a(this.mc + this.b * Math.abs(this.dx)) * (x - this.x);
+    this.t = t;
+    return this.x;
+  };
+
+  /** Smooth live geometries per face: stable ids by nearest centre, One Euro on every number. */
+  function smooth(st, next, t) {
+    var tracks = st.tracks || (st.tracks = []);
+    var free = tracks.slice();
+    var out = next.slice(0, 4).map(function (g) {
+      var bi = -1, bd = Infinity;
+      free.forEach(function (tr, i) { var d = Math.hypot(tr.g.cx - g.cx, tr.g.cy - g.cy); if (d < bd) { bd = d; bi = i; } });
+      var tr;
+      if (bi >= 0 && bd < g.eye * 2) tr = free.splice(bi, 1)[0];
+      else { tr = { f: {}, g: g }; tracks.push(tr); }
+      tr.seen = t;
+      function F(k, v) { var f = tr.f[k] || (tr.f[k] = new OneEuro(1.0, 0.02)); return f.filter(v, t); }
+      var da = g.angle - (tr.g.angle || 0);
       while (da > Math.PI) da -= 2 * Math.PI;
       while (da < -Math.PI) da += 2 * Math.PI;
-      return {
-        cx: mix(g.cx, best.cx), cy: mix(g.cy, best.cy), eye: mix(g.eye, best.eye), angle: best.angle + da * 0.5,
-        re: { x: mix(g.re.x, best.re.x), y: mix(g.re.y, best.re.y) },
-        le: { x: mix(g.le.x, best.le.x), y: mix(g.le.y, best.le.y) },
-        nose: { x: mix(g.nose.x, best.nose.x), y: mix(g.nose.y, best.nose.y) },
+      var r = {
+        cx: F('cx', g.cx), cy: F('cy', g.cy), eye: F('eye', g.eye), angle: F('angle', (tr.g.angle || 0) + da),
+        re: { x: F('rex', g.re.x), y: F('rey', g.re.y) }, le: { x: F('lex', g.le.x), y: F('ley', g.le.y) },
+        nose: { x: F('nx', g.nose.x), y: F('ny', g.nose.y) },
       };
+      tr.g = r;
+      return r;
+    });
+    st.tracks = tracks.filter(function (tr) { return t - tr.seen <= 0.5; });
+    return out;
+  }
+
+  /** Faces handed over by the page (Wave M face mesh), normalized → this frame's pixels. */
+  function fromPage(list, w, h) {
+    return list.slice(0, 4).map(function (f) {
+      var p = function (q, dx, dy) { return q ? { x: q.x * w, y: q.y * h } : { x: (f.cx + dx) * w, y: (f.cy + dy) * h }; };
+      return { cx: f.cx * w, cy: f.cy * h, eye: Math.max(4, f.eye * w), angle: f.angle,
+        re: p(f.re, -f.eye / 2, 0), le: p(f.le, f.eye / 2, 0), nose: p(f.nose, 0, f.eye * 0.6) };
     });
   }
 
@@ -214,14 +242,15 @@
     var live = !!(ctx && ctx.live);
     var geos;
     try {
-      if (live) {
-        var due = !st.geos || st.count % 2 === 0;
-        st.count++;
-        if (due) {
-          var found = detect(cv, imageData);
-          if (found === null) return imageData;             // model not loaded
-          st.geos = smooth(st.geos, found.map(geometry));
-        }
+      if (Array.isArray(scene.trackedFaces)) {
+        // Wave M: the page's face mesh already tracked and smoothed these (Live only, never saved)
+        geos = fromPage(scene.trackedFaces, imageData.width, imageData.height);
+        st.geos = geos;
+      } else if (live) {
+        // Wave M: detect every frame (YuNet on ≤ 320 px is quick) and smooth with One Euro
+        var found = detect(cv, imageData);
+        if (found === null) return imageData;               // model not loaded
+        st.geos = smooth(st, found.map(geometry), Date.now() / 1000);
         geos = st.geos || [];
       } else {
         var faces = detect(cv, imageData);

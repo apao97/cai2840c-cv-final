@@ -26,8 +26,9 @@ export const FAST_FILTERS = Object.freeze([
   { id: 'vhs', label: 'VHS glitch', sliders: ['Glitch', 'Dither'] },
   { id: 'sketch', label: 'Sketch', sliders: ['Detail', 'Darkness'] },
   { id: 'dots', label: 'Pointillist', sliders: ['Dot detail', 'Colour'] },
+  { id: 'none', label: 'No filter', sliders: ['', ''], noSliders: true },   // Wave M: masks / green screen only
 ]);
-const KIND_INDEX = { vhs: 0, sketch: 1, dots: 2 };
+const KIND_INDEX = { vhs: 0, sketch: 1, dots: 2, none: 3 };
 
 function hexToRgb(hex) {
   const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || ''));
@@ -120,8 +121,10 @@ uniform float u_a;         // slider 1, 0..1
 uniform float u_b;         // slider 2, 0..1
 uniform float u_strength;  // 0..1, mix with the camera picture
 uniform int u_kind;        // 0 vhs, 1 sketch, 2 dots
-// Wave K: green screen (colour key). u_gs 0 = off.
+// Wave K: green screen. u_gs 0 = off, 1 = colour key, 2 = person cutout (Wave M, u_pmask).
 uniform int u_gs;
+uniform sampler2D u_pmask;  // person probability (R, rows top → bottom), from PP-HumanSeg in the worker
+uniform float u_wrap;       // light wrap amount 0..1
 uniform vec2 u_key;        // key colour in CbCr (0..1)
 uniform int u_dom;         // key's strongest channel: 0 r, 1 g, 2 b
 uniform float u_tol, u_soft, u_spill;
@@ -135,13 +138,42 @@ out vec4 o;
 const vec3 LUMA = vec3(0.299, 0.587, 0.114);
 float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
 vec2 cbcr(vec3 c) { return vec2(dot(c, vec3(-0.168736, -0.331264, 0.5)), dot(c, vec3(0.5, -0.418688, -0.081312))) + 128.0 / 255.0; }
+float pmask(vec2 uv) { return texture(u_pmask, vec2(uv.x, 1.0 - uv.y)).r; }
+// Wave M: person alpha sharpened to the picture's real edges: in the uncertain band, project the
+// pixel between the average colour of nearby sure-person and sure-background samples.
+float personAlpha(vec2 uv) {
+  float p = pmask(uv);
+  float a = smoothstep(0.5 - u_soft, 0.5 + u_soft, p);
+  if (a <= 0.01 || a >= 0.99) return a;
+  vec3 F = vec3(0.0), B = vec3(0.0);
+  float nf = 0.0, nb = 0.0;
+  vec2 rad = vec2(0.03 * u_res.y / u_res.x, 0.03);
+  for (int i = 0; i < 12; i++) {
+    float an = float(i) * 0.5235988;
+    for (int j = 1; j <= 2; j++) {
+      vec2 q = uv + vec2(cos(an), sin(an)) * rad * float(j) * 0.5;
+      float pq = pmask(q);
+      vec3 c = texture(u_tex, q).rgb;
+      if (pq > 0.8) { F += c; nf += 1.0; } else if (pq < 0.2) { B += c; nb += 1.0; }
+    }
+  }
+  if (nf < 1.0 || nb < 1.0) return a;
+  F /= nf; B /= nb;
+  vec3 d = F - B;
+  float L = dot(d, d);
+  if (L < 0.003) return a;
+  float ap = clamp(dot(texture(u_tex, uv).rgb - B, d) / L, 0.0, 1.0);
+  float conf = clamp((sqrt(L) - 0.05) / 0.2, 0.0, 1.0) * 0.85;
+  return mix(a, ap, conf);
+}
 float keyAlpha(vec2 uv) {
+  if (u_gs == 2) return personAlpha(uv);
   float d = distance(cbcr(texture(u_tex, uv).rgb), u_key);
   return smoothstep(u_tol, u_tol + u_soft, d);
 }
 vec4 srcTex(vec2 uv) {
   vec4 c = texture(u_tex, uv);
-  if (u_gs == 1 && u_spill > 0.0) {
+  if (u_gs == 1 && u_spill > 0.0) {   // spill removal: colour key only
     float cap = u_dom == 0 ? max(c.g, c.b) : u_dom == 1 ? max(c.r, c.b) : max(c.r, c.g);
     if (u_dom == 0 && c.r > cap) c.r -= (c.r - cap) * u_spill;
     if (u_dom == 1 && c.g > cap) c.g -= (c.g - cap) * u_spill;
@@ -152,13 +184,14 @@ vec4 srcTex(vec2 uv) {
 vec3 background(vec2 uv) {
   if (u_bgMode == 1) return u_bgColor;
   if (u_bgMode == 2) return texture(u_bg, uv * u_bgScale + u_bgOffset).rgb;
-  vec3 s = vec3(0.0);                                   // blur: two rings of taps on the camera picture
-  for (int i = 0; i < 12; i++) {
-    float an = float(i) * 0.5235988;
+  // blur (Wave M): taps on a low mip level of the camera picture: smooth, no ring artefacts
+  vec3 s = vec3(0.0);
+  for (int i = 0; i < 8; i++) {
+    float an = float(i) * 0.7853982;
     vec2 o = vec2(cos(an), sin(an) * u_res.x / u_res.y);
-    s += texture(u_tex, uv + o * 0.035).rgb + texture(u_tex, uv + o * 0.018).rgb;
+    s += textureLod(u_tex, uv + o * 0.02, 4.5).rgb;
   }
-  return s / 24.0;
+  return (s / 8.0) * 0.7 + textureLod(u_tex, uv, 5.0).rgb * 0.3;
 }
 float lum(vec2 uv) { return dot(srcTex(uv).rgb, LUMA); }
 float bayer4(vec2 p) {
@@ -251,9 +284,24 @@ vec3 dots(vec2 uv) {
 
 void main() {
   vec3 src = srcTex(v_uv).rgb;
-  vec3 fx = u_kind == 0 ? vhs(v_uv) : u_kind == 1 ? sketch(v_uv) : dots(v_uv);
+  vec3 fx = u_kind == 0 ? vhs(v_uv) : u_kind == 1 ? sketch(v_uv) : u_kind == 2 ? dots(v_uv) : src;
   vec3 col = mix(src, fx, u_strength);
-  if (u_gs == 1) col = mix(background(v_uv), col, keyAlpha(v_uv));   // the new background stays unfiltered
+  if (u_gs > 0) {                                        // the new background stays unfiltered
+    float a = keyAlpha(v_uv);
+    vec3 bg = background(v_uv);
+    if (u_wrap > 0.0 && a > 0.0) {                       // light wrap near the outline
+      float ring = 0.0;
+      vec2 r = vec2(0.012 * u_res.y / u_res.x, 0.012);
+      for (int i = 0; i < 6; i++) {
+        float an = float(i) * 1.0471976;
+        ring += u_gs == 2 ? smoothstep(0.5 - u_soft, 0.5 + u_soft, pmask(v_uv + vec2(cos(an), sin(an)) * r))
+                          : smoothstep(u_tol, u_tol + u_soft, distance(cbcr(texture(u_tex, v_uv + vec2(cos(an), sin(an)) * r).rgb), u_key));
+      }
+      float k = min(0.6, a * (1.0 - ring / 6.0) * 2.2 * u_wrap * 0.6);
+      col = mix(col, bg, k);
+    }
+    col = mix(bg, col, a);
+  }
   o = vec4(col, 1.0);
 }`;
 
@@ -331,11 +379,16 @@ export class GpuFilters {
       this.maskProg = program(gl, VS_MASK, FS_MASK);
       this.u = {};
       for (const n of ['u_tex', 'u_res', 'u_time', 'u_a', 'u_b', 'u_strength', 'u_kind', 'u_gs', 'u_key', 'u_dom', 'u_tol', 'u_soft', 'u_spill',
-        'u_bgMode', 'u_bgColor', 'u_bg', 'u_bgScale', 'u_bgOffset']) this.u[n] = gl.getUniformLocation(this.filterProg, n);
+        'u_bgMode', 'u_bgColor', 'u_bg', 'u_bgScale', 'u_bgOffset', 'u_pmask', 'u_wrap']) this.u[n] = gl.getUniformLocation(this.filterProg, n);
       this.um = { u_mask: gl.getUniformLocation(this.maskProg, 'u_mask'), u_alpha: gl.getUniformLocation(this.maskProg, 'u_alpha') };
       this.videoTex = makeTexture(gl);
       this.maskTex = makeTexture(gl);
       this.bgTex = makeTexture(gl);
+      this.pmaskTex = makeTexture(gl);
+      this.pmaskReady = false;
+      // Wave M: mipmaps on the camera texture: clean downscaling and a cheap, smooth background blur
+      gl.bindTexture(gl.TEXTURE_2D, this.videoTex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
       this.bgW = 0; this.bgH = 0;
       this.texW = 0; this.texH = 0;
       this.emptyVao = gl.createVertexArray();
@@ -376,6 +429,21 @@ export class GpuFilters {
     gl.activeTexture(gl.TEXTURE0);
   }
 
+  /** Wave M: person probabilities (Uint8Array size×size, 255 = person, rows top → bottom). */
+  setPersonMask(mask, size) {
+    if (!this.ok || !mask || !size) return;
+    const gl = this.gl;
+    gl.activeTexture(gl.TEXTURE3);
+    gl.bindTexture(gl.TEXTURE_2D, this.pmaskTex);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, size, size, 0, gl.RED, gl.UNSIGNED_BYTE, mask);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+    gl.activeTexture(gl.TEXTURE0);
+    this.pmaskReady = true;
+  }
+
   get maskSize() { return this._mask ? { w: this._mask.w, h: this._mask.h } : null; }
 
   _uploadMask() {
@@ -404,6 +472,7 @@ export class GpuFilters {
     } else {
       gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, source);
     }
+    gl.generateMipmap(gl.TEXTURE_2D);
     // filter pass
     gl.disable(gl.BLEND);
     gl.useProgram(this.filterProg);
@@ -453,13 +522,20 @@ export class GpuFilters {
   /** Uniforms for the colour-key green screen (see FS_FILTER). gs = null switches it off. */
   _greenScreen(gs, w, h) {
     const gl = this.gl, u = this.u;
-    gl.uniform1i(u.u_gs, gs ? 1 : 0);
+    const person = gs && gs.key === 'person';
+    if (person && !this.pmaskReady) gs = null;            // no mask yet: show the camera as it is
+    gl.uniform1i(u.u_gs, !gs ? 0 : person ? 2 : 1);
     if (!gs) return;
+    gl.uniform1f(u.u_wrap, gs.wrap || 0);
+    gl.activeTexture(gl.TEXTURE3);
+    gl.bindTexture(gl.TEXTURE_2D, this.pmaskTex);
+    gl.uniform1i(u.u_pmask, 3);
+    gl.activeTexture(gl.TEXTURE0);
     const k = keyCbCr(gs.color);
     gl.uniform2f(u.u_key, k.cb, k.cr);
     gl.uniform1i(u.u_dom, k.dom);
     gl.uniform1f(u.u_tol, (8 + gs.tolerance * 70) / 255);
-    gl.uniform1f(u.u_soft, (2 + gs.softness * 50) / 255);
+    gl.uniform1f(u.u_soft, person ? 0.06 + gs.softness * 0.3 : (2 + gs.softness * 50) / 255);
     gl.uniform1f(u.u_spill, gs.spill);
     const tex = gs.bg === 'image' || gs.bg === 'video';
     gl.uniform1i(u.u_bgMode, gs.bg === 'color' ? 1 : tex && this.bgW ? 2 : 0);
@@ -477,7 +553,7 @@ export class GpuFilters {
   dispose() {
     const gl = this.gl;
     if (!gl) return;
-    for (const t of [this.videoTex, this.maskTex, this.bgTex]) gl.deleteTexture(t);
+    for (const t of [this.videoTex, this.maskTex, this.bgTex, this.pmaskTex]) gl.deleteTexture(t);
     gl.deleteBuffer(this.maskBuf);
     gl.deleteVertexArray(this.maskVao);
     gl.deleteVertexArray(this.emptyVao);

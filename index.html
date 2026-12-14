@@ -98,9 +98,21 @@
 
           <!-- Style picker for the selected filter (flows.md §2.4). Moved into .live__sheet in Live. -->
           <div class="controls__group" id="picker-block">
+            <!-- Wave M: quick effects — the most-used features one tap away (app.js keeps aria-pressed in step). -->
+            <div class="quickbar" id="quickbar" role="group" aria-labelledby="quickbar-label">
+              <span class="controls__label" id="quickbar-label">Quick effects</span>
+              <div class="quickbar__row">
+                <button type="button" class="qb" id="qb-none" aria-pressed="false"><span class="qb__icon qb__icon--none" aria-hidden="true"></span>No filter</button>
+                <button type="button" class="qb" id="qb-fast" aria-pressed="false" hidden><span class="qb__icon qb__icon--fast" aria-hidden="true"></span>Fast mode</button>
+                <button type="button" class="qb" id="qb-gs" aria-pressed="false"><span class="qb__icon qb__icon--gs" aria-hidden="true"></span>Green screen</button>
+                <button type="button" class="qb" id="qb-face" aria-pressed="false"><span class="qb__icon qb__icon--face" aria-hidden="true"></span>Face effects</button>
+                <button type="button" class="qb qb--more" id="qb-more"><span class="qb__icon qb__icon--more" aria-hidden="true"></span>All effects…</button>
+              </div>
+            </div>
             <span class="controls__label" id="style-label">Style</span>
             <fieldset class="segmented segmented--4" id="style-group" aria-labelledby="style-label">
               <legend>Style group</legend>
+              <div class="segmented__option"><input type="radio" name="style-group" id="style-group-original" value="original"><label for="style-group-original">None</label></div>
               <div class="segmented__option"><input type="radio" name="style-group" id="style-group-sketch" value="sketch" checked><label for="style-group-sketch">Sketch</label></div>
               <div class="segmented__option"><input type="radio" name="style-group" id="style-group-y2k" value="y2k"><label for="style-group-y2k">Y2K</label></div>
               <div class="segmented__option"><input type="radio" name="style-group" id="style-group-retro" value="retro"><label for="style-group-retro">Retro</label></div>

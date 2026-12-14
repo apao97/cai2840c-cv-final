@@ -77,6 +77,15 @@ export function micErrorKey(err) {
  *   rec.start();  …  const { blob, durationMs, mimeType, hasAudio, error } = await rec.stop();
  * `onerror(err)` fires if MediaRecorder reports an error mid-recording (the caller then stops).
  */
+/**
+ * Wave M: video bitrate for the canvas size, so clips aren't blocky. Browsers default to about
+ * 2.5 Mbit/s whatever the size; this gives ~0.12 bit per pixel per frame, 2.5–10 Mbit/s.
+ */
+export function videoBitrate(w, h, fps = 30) {
+  const bps = Math.round(w * h * fps * 0.12);
+  return Math.max(2_500_000, Math.min(10_000_000, bps || 0));
+}
+
 export class CanvasRecorder {
   constructor(canvas, { audioTrack = null, fps = 30, onerror = null } = {}) {
     this.mimeType = pickMimeType();
@@ -89,7 +98,9 @@ export class CanvasRecorder {
     this._chunks = [];
     this._error = null;
     this._onerror = onerror;
-    this._rec = new MediaRecorder(this._stream, { mimeType: this.mimeType });
+    const opts = { mimeType: this.mimeType, videoBitsPerSecond: videoBitrate(canvas.width, canvas.height, fps) };
+    if (this.hasAudio) opts.audioBitsPerSecond = 128_000;
+    this._rec = new MediaRecorder(this._stream, opts);
     this._rec.ondataavailable = (e) => { if (e.data && e.data.size) this._chunks.push(e.data); };
     this._rec.onerror = (e) => {
       this._error = (e && e.error) || new Error('Recorder error');

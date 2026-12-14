@@ -99,3 +99,42 @@ test('Scene: green screen defaults off; values are cleaned; it counts as an effe
   assert.ok(r.ok);
   assert.equal(r.scene.greenscreen.bg, 'image');
 });
+
+// ---- Wave M: edge refinement and light wrap ----
+test('boxMean: running-sum box filter with replicated edges', () => {
+  const a = new Float32Array([0, 0, 3, 0, 0]);
+  assert.deepEqual([...G.boxMean(a, 5, 1, 1)], [0, 1, 1, 1, 0]);
+  const flat = G.boxMean(new Float32Array(12).fill(2), 4, 3, 2);
+  assert.ok(flat.every((v) => Math.abs(v - 2) < 1e-6));
+});
+
+test('person edge refinement: a blurry mask snaps to the real colour edge; sure areas are untouched', () => {
+  const w = 200, h = 200, edge = 30;
+  const d = new Uint8ClampedArray(w * h * 4);
+  const alpha = new Float32Array(w * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    d.set(x < edge ? [210, 160, 140, 255] : [40, 90, 200, 255], (y * w + x) * 4);
+    alpha[y * w + x] = Math.min(1, Math.max(0, 1 - (x - 24) / 12));   // soft ramp 24..36
+  }
+  const out = G.refineAlpha(d, alpha, w, h);
+  const row = (a, x) => a[100 * w + x];
+  assert.equal(row(out, 2), row(alpha, 2));                    // sure person kept
+  assert.equal(row(out, 150), row(alpha, 150));                // sure background kept
+  assert.ok(row(out, 28) > row(alpha, 28) + 0.1, `person side gets more solid (${row(alpha, 28)} → ${row(out, 28)})`);
+  assert.ok(row(out, 32) < row(alpha, 32) - 0.1, `background side gets clearer (${row(alpha, 32)} → ${row(out, 32)})`);
+});
+
+test('light wrap: weights only inside the person, near the outline; off at 0', () => {
+  const w = 40, h = 10;
+  const alpha = new Float32Array(w * h).map((_, p) => ((p % w) < 20 ? 1 : 0));
+  const k = G.wrapWeights(alpha, w, h, 0.4);
+  assert.ok(k[5 * w + 19] > 0.05, 'right at the edge');
+  assert.equal(k[5 * w + 2], 0, 'deep inside: none');
+  assert.equal(k[5 * w + 30], 0, 'background: none');
+  assert.equal(G.wrapWeights(alpha, w, h, 0), null);
+  const img = new FakeImageData(new Uint8ClampedArray(w * h * 4).fill(200), w, h);
+  const bg = new FakeImageData(new Uint8ClampedArray(w * h * 4).fill(0), w, h);
+  const out = G.composite(img, alpha, bg, { wrap: k, bgSoft: bg });
+  assert.ok(out.data[(5 * w + 19) * 4] < 200, 'edge pixel takes some background light');
+  assert.equal(out.data[(5 * w + 2) * 4], 200);
+});

@@ -18,7 +18,7 @@ test('defaults: every feature off, view final, pencil 50/50 at 100 %; fresh copi
   const a = S.defaultLab(); a.trails.on = true;
   assert.equal(S.defaultLab().trails.on, false, 'defaultLab returns a fresh object');
   assert.deepEqual(S.VIEWS, ['final', 'edges', 'luma']);
-  assert.ok(S.KNOWN_STYLES.includes('stipple') && S.KNOWN_STYLES.length === 19);
+  assert.ok(S.KNOWN_STYLES.includes('stipple') && S.KNOWN_STYLES.length === 20);
 });
 
 test('cleanParams: clamps 0–100, rounds, defaults 50; mode only for styles with modes; stampText only for digicam', () => {

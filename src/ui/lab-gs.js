@@ -26,6 +26,7 @@ const C = {
   tolerance: 'Tolerance', toleranceHelp: 'Higher removes more shades of the backdrop',
   softness: 'Edge softness', softnessHelp: 'Softer edges around hair and outlines',
   spill: 'Spill removal', spillHelp: 'Removes the green or blue tint on your edges',
+  wrap: 'Edge blend', wrapHelp: 'Lets the new background\'s light soften your outline so you blend in',
   bgLegend: 'New background',
   bgs: [
     { value: 'blur', label: 'Blur', hint: 'Your real background, blurred (with Person cutout)' },
@@ -40,7 +41,7 @@ const C = {
   noVideo: 'No video chosen yet: the background colour shows until you choose one.',
   filterBg: 'Filters on the background too',
   filterBgHelp: 'Off keeps the new background exactly as it is.',
-  fastNote: 'In Fast mode the colour key is used, and the background stays unfiltered.',
+  fastNote: 'In Fast mode the background stays unfiltered.',
   finder: (l, t) => `Downloading the person finder… ${Math.round((100 * l) / (t || 1))} %`,
   errors: {
     imageType: 'That file isn’t a picture. Choose a JPEG, PNG or WebP.',
@@ -107,6 +108,7 @@ export function createGreenScreenRows({ h, getLab, onChange, api }) {
   const spill = range('gs-spill', C.spill, C.spillHelp, 'spill');
   const chromaBox = h('div', { class: 'gs-chroma', id: 'gs-chroma' },
     labelled(C.keyColour, h('div', { class: 'controls__row' }, presets, colour)), tol.node, soft.node, spill.node);
+  const wrap = range('gs-wrap', C.wrap, C.wrapHelp, 'wrap');           // Wave M: light wrap, both keys
 
   // ----- background -----
   const bgSet = radios('gs-bg', C.bgLegend, C.bgs, 'segmented gs-bg', (v) => { gsOf().bg = v; changed(); render(); });
@@ -148,7 +150,7 @@ export function createGreenScreenRows({ h, getLab, onChange, api }) {
   const progress = h('div', { class: 'lab-row__progress', hidden: true }, meter, progText);
   const error = h('p', { class: 'lab-row__error', id: 'gs-error', role: 'alert', hidden: true });
   const controls = h('div', { class: 'lab-row__controls', id: 'lab-gs-controls', hidden: true },
-    fastNote, labelled(C.keyLegend, keySet), chromaBox,
+    fastNote, labelled(C.keyLegend, keySet), chromaBox, wrap.node,
     labelled(C.bgLegend, bgSet), colourBox, imageBox, videoBox, mediaNote, filterRow);
   const row = h('li', { class: 'lab-row', 'data-feature': 'greenscreen' },
     h('div', { class: 'lab-row__head' }, h('label', { class: 'lab-row__name', for: 'lab-gs', text: C.name }), sw),
@@ -192,7 +194,7 @@ export function createGreenScreenRows({ h, getLab, onChange, api }) {
     chromaBox.hidden = g.key !== 'chroma';
     colour.value = g.color;
     syncPresets();
-    for (const f of [tol, soft, spill]) { f.input.value = String(g[f.key]); f.out.textContent = String(g[f.key]); }
+    for (const f of [tol, soft, spill, wrap]) { const v = g[f.key] == null ? 40 : g[f.key]; f.input.value = String(v); f.out.textContent = String(v); }
     const blurOpt = document.getElementById('gs-bg-blur');
     if (blurOpt) blurOpt.parentElement.hidden = g.key !== 'person';
     setRadio('gs-bg', g.key !== 'person' && g.bg === 'blur' ? 'color' : g.bg);

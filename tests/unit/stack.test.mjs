@@ -34,9 +34,9 @@ function run(img, layers) {
 const single = (img, id, params = P) => { const { cv } = createMockCv(); return STYLES[id](cv, img, { ...params, ...(id === 'digicam' ? { mode: 'clean' } : {}) }); };
 const maxDiff = (a, b) => { let m = 0; for (let i = 0; i < a.length; i++) m = Math.max(m, Math.abs(a[i] - b[i])); return m; };
 
-test('applyStack is exported next to the 19 styles (Wave H adds Draft)', () => {
+test('applyStack is exported next to the 20 styles (Wave H adds Draft, Wave M adds No filter)', () => {
   assert.equal(typeof applyStack, 'function');
-  assert.equal(IDS.length, 19);
+  assert.equal(IDS.length, 20);
 });
 
 test('one layer at 100 % (or with strength missing) is byte-identical to the plain style, all 19 styles', () => {

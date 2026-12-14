@@ -73,7 +73,7 @@ test('Live frames follow the shown size: bigger on a Retina window than on a sma
   expect(r.edge).toBeGreaterThanOrEqual(640);
   expect(p.edge).toBeLessThanOrEqual(640);
   expect(r.fast, 'Fast mode starts at the shown size, up to Full HD').toBeGreaterThan(p.fast);
-  expect(p.fast).toBeLessThanOrEqual(960);
+  expect(p.fast).toBeLessThanOrEqual(1280);   // Wave M: Fast mode keeps ≥ 1280 px on phones
   // the canvas keeps the camera's shape (no stretching)
   expect(Math.abs(r.cw / r.ch - r.vw / r.vh)).toBeLessThan(0.02);
 });

@@ -46,8 +46,8 @@ test('easeFaces: moves part of the way, wraps angles, and starts new faces in pl
   assert.deepEqual(G.easeFaces([], next, 0.5), next);
 });
 
-test('three Fast filters with two slider labels each; no WebGL in node', () => {
-  assert.deepEqual(G.FAST_FILTERS.map((f) => f.id), ['vhs', 'sketch', 'dots']);
+test('three Fast filters (+ No filter, Wave M) with two slider labels each; no WebGL in node', () => {
+  assert.deepEqual(G.FAST_FILTERS.map((f) => f.id), ['vhs', 'sketch', 'dots', 'none']);
   for (const f of G.FAST_FILTERS) assert.equal(f.sliders.length, 2);
   assert.equal(G.gpuSupported(), false);
   assert.equal(G.MASK_MAX_BYTES, 2 * 1024 * 1024);

@@ -23,8 +23,10 @@ export const FAST_EDGES = [720, 960, 1280, 1600, 1920];
  * CPU = worker round trip; one size step costs ~1.5–1.8× the pixels, so going up needs headroom.
  * Fast = the GPU render plus its copy to the canvases on the page.
  */
-export const CPU_RULES = { down: 14, up: 36, downAfter: 2, upAfter: 4 };
-export const FAST_RULES = { down: 45, up: 110, downAfter: 2, upAfter: 4 };
+// Wave M: sharpness first. Step down only when frames take > ~90 ms (CPU) / > ~40 ms (GPU),
+// and step up again with modest headroom.
+export const CPU_RULES = { down: 11, up: 22, downAfter: 3, upAfter: 3 };
+export const FAST_RULES = { down: 24, up: 60, downAfter: 3, upAfter: 3 };
 
 /** Running average of milliseconds per frame. */
 export const ema = (avg, ms, k = 0.2) => (avg > 0 ? avg + (ms - avg) * k : ms);
@@ -64,7 +66,7 @@ export function fitStep(ladder, limit) {
  * Most the picture needs: the shown size (never below `floor`, so small windows stay detailed
  * enough for recordings and the Output Window), and never more than the camera gives.
  */
-export function capEdge(ladder, { shown = 0, videoEdge = 0, floor = 480 } = {}) {
+export function capEdge(ladder, { shown = 0, videoEdge = 0, floor = 640 } = {}) {
   let limit = Math.max(floor, shown || ladder[ladder.length - 1]);
   if (videoEdge > 0) limit = Math.min(limit, Math.max(videoEdge, ladder[0]));
   return fitStep(ladder, limit);
@@ -72,7 +74,8 @@ export function capEdge(ladder, { shown = 0, videoEdge = 0, floor = 480 } = {}) 
 
 /** Where the worker path starts, from the device's cores and memory (both optional hints). */
 export function startEdge(ladder, { cores = 4, memory = 4, cap = Infinity } = {}) {
-  let e = cores >= 8 ? 800 : cores >= 4 ? 640 : 480;
+  // Wave M: start sharp (at the shown size, up to 960 px) and let adaptation step down if needed.
+  let e = cores >= 6 ? 960 : cores >= 4 ? 800 : 640;
   if (memory && memory <= 2) e = Math.min(e, 480);
   return fitStep(ladder, Math.min(e, cap));
 }

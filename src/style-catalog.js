@@ -9,6 +9,7 @@
 //   help    → helper line per slider (copy: docs/design/flows.md §4.3)
 
 export const GROUPS = Object.freeze([
+  { id: 'original', label: 'None' },                   // Wave M: "No filter"
   { id: 'sketch', label: 'Sketch' },
   { id: 'y2k', label: 'Y2K' },
   { id: 'retro', label: 'Retro' },
@@ -18,6 +19,10 @@ export const GROUPS = Object.freeze([
 export const DEFAULT_STYLE = 'pencil';
 
 export const STYLES = Object.freeze([
+  // ---- Original (Wave M): no sliders; the real camera picture ----
+  { id: 'none', group: 'original', label: 'No filter', noun: 'photo', sliders: ['', ''], noSliders: true,
+    hint: 'Your real picture', help: ['', ''] },
+
   // ---- Sketch ----
   { id: 'pencil', group: 'sketch', label: 'Pencil', noun: 'sketch', sliders: ['Detail', 'Contrast'],
     hint: 'Soft graphite shading', help: ['More lines and finer texture', 'Darker lines, whiter paper'] },

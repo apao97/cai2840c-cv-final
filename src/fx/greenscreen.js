@@ -139,12 +139,101 @@
     return seg.fullMask(cv, prob, imageData.width, imageData.height, 35);
   }
 
+  /** Normalized box mean (radius r, edges replicated) of a w×h Float32Array: two running-sum passes. */
+  function boxMean(arr, w, h, r) {
+    var tmp = new Float32Array(w * h), out = new Float32Array(w * h), n = 2 * r + 1;
+    var x, y, s;
+    for (y = 0; y < h; y++) {
+      var row = y * w;
+      s = 0;
+      for (x = -r; x <= r; x++) s += arr[row + Math.min(w - 1, Math.max(0, x))];
+      for (x = 0; x < w; x++) {
+        tmp[row + x] = s / n;
+        s += arr[row + Math.min(w - 1, x + r + 1)] - arr[row + Math.max(0, x - r)];
+      }
+    }
+    for (x = 0; x < w; x++) {
+      s = 0;
+      for (y = -r; y <= r; y++) s += tmp[Math.min(h - 1, Math.max(0, y)) * w + x];
+      for (y = 0; y < h; y++) {
+        out[y * w + x] = s / n;
+        s += tmp[Math.min(h - 1, y + r + 1) * w + x] - tmp[Math.max(0, y - r) * w + x];
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Wave M: sharpen a soft person mask to the real edges in the picture. In the uncertain band
+   * (0.02 < alpha < 0.98) each pixel is projected between the local average colour of sure
+   * "person" pixels (F) and sure "background" pixels (B): alpha' = (I − B)·(F − B) / |F − B|²,
+   * trusted more where F and B differ clearly. Sure areas are untouched. Pure local statistics
+   * from box filters; nothing is learned or kept.
+   */
+  function refineAlpha(data, alpha, w, h) {
+    var n = w * h;
+    var r = Math.max(3, Math.round(Math.min(w, h) * 0.04));
+    var f = new Float32Array(n), b = new Float32Array(n);
+    var ch = [new Float32Array(n), new Float32Array(n), new Float32Array(n)];
+    var fc = [new Float32Array(n), new Float32Array(n), new Float32Array(n)];
+    var bc = [new Float32Array(n), new Float32Array(n), new Float32Array(n)];
+    var band = 0;
+    for (var p = 0, i = 0; p < n; p++, i += 4) {
+      var a = alpha[p];
+      var isF = a > 0.9 ? 1 : 0, isB = a < 0.1 ? 1 : 0;
+      f[p] = isF; b[p] = isB;
+      if (!isF && !isB) band++;
+      for (var c = 0; c < 3; c++) {
+        var v = data[i + c] / 255;
+        ch[c][p] = v; fc[c][p] = v * isF; bc[c][p] = v * isB;
+      }
+    }
+    if (!band) return alpha;
+    var mf = boxMean(f, w, h, r), mb = boxMean(b, w, h, r);
+    var mF = fc.map(function (x) { return boxMean(x, w, h, r); });
+    var mB = bc.map(function (x) { return boxMean(x, w, h, r); });
+    var out = new Float32Array(alpha);
+    for (var q = 0; q < n; q++) {
+      var a0 = alpha[q];
+      if (a0 <= 0.02 || a0 >= 0.98 || mf[q] < 0.04 || mb[q] < 0.04) continue;
+      var dr = mF[0][q] / mf[q] - mB[0][q] / mb[q];
+      var dg = mF[1][q] / mf[q] - mB[1][q] / mb[q];
+      var db = mF[2][q] / mf[q] - mB[2][q] / mb[q];
+      var L = dr * dr + dg * dg + db * db;
+      if (L < 0.003) continue;                              // person and background look alike here
+      var ap = ((ch[0][q] - mB[0][q] / mb[q]) * dr + (ch[1][q] - mB[1][q] / mb[q]) * dg + (ch[2][q] - mB[2][q] / mb[q]) * db) / L;
+      ap = ap < 0 ? 0 : ap > 1 ? 1 : ap;
+      var conf = Math.min(1, Math.max(0, (Math.sqrt(L) - 0.05) / 0.2)) * 0.85;
+      out[q] = a0 + (ap - a0) * conf;
+    }
+    return out;
+  }
+
+  /**
+   * Wave M: light wrap. A little of the new background's (blurred) light spills over the person's
+   * outline, so the cut-out sits in the scene instead of looking pasted on. Returns per-pixel
+   * weights (0..~0.6) or null when off.
+   */
+  function wrapWeights(alpha, w, h, amount) {
+    if (!(amount > 0)) return null;
+    var r = Math.max(2, Math.round(Math.min(w, h) * 0.012));
+    var soft = boxMean(alpha, w, h, r);
+    var k = amount * 0.6;
+    var out = new Float32Array(alpha.length);
+    for (var p = 0; p < out.length; p++) {
+      var e = alpha[p] * (1 - soft[p]);                   // inside the person, near the background
+      out[p] = Math.min(0.6, e * 2.2 * k);
+    }
+    return out;
+  }
+
   function prepare(cv, imageData, gs, ctx) {
     var w = imageData.width, h = imageData.height;
     var alpha, fg = imageData;
     if (gs.key === 'person') {
       alpha = personAlpha(cv, imageData, ctx);
       if (!alpha) return null;                            // finder not loaded yet
+      if (gs.refine !== false) alpha = refineAlpha(imageData.data, alpha, w, h);
     } else {
       alpha = chromaAlpha(imageData.data, w, h, gs);
       fg = new ImageData(despill(imageData.data, gs), w, h);
@@ -155,22 +244,34 @@
     if (gs.bg === 'color' || (gs.bg === 'blur' && gs.key !== 'person')) bg = solid(w, h, gs.bgColor);
     else if ((gs.bg === 'image' || gs.bg === 'video') && ctx && ctx.background) bg = fitTo(cv, ctx.background, w, h);
     else bg = blurred(cv, imageData);                     // 'blur', or a picture/video that isn't there
-    return { alpha: alpha, fg: fg, bg: bg };
+    var wrapAmt = pct(gs.wrap, 40) / 100;
+    var wrap = wrapWeights(alpha, w, h, wrapAmt);
+    var flat = gs.bg === 'color' || (gs.bg === 'blur' && gs.key !== 'person');
+    var bgSoft = !wrap ? null : flat || !cv ? bg : blurred(cv, bg);   // a flat colour is already "soft"
+    return { alpha: alpha, fg: fg, bg: bg, wrap: wrap, bgSoft: bgSoft };
   }
 
-  function composite(img, alpha, bg) {
+  /** img over bg through alpha; with prep.wrap, the blurred background light wraps the edge. */
+  function composite(img, alpha, bg, prep) {
     var w = img.width, h = img.height;
     var a = img.data, b = bg.data, out = new Uint8ClampedArray(w * h * 4);
+    var wrap = prep && prep.wrap && prep.bgSoft && prep.bgSoft.width === w ? prep.wrap : null;
+    var s = wrap ? prep.bgSoft.data : null;
     for (var p = 0, q = 0; p < alpha.length; p++, q += 4) {
       var m = alpha[p], im = 1 - m;
-      out[q] = a[q] * m + b[q] * im;
-      out[q + 1] = a[q + 1] * m + b[q + 1] * im;
-      out[q + 2] = a[q + 2] * m + b[q + 2] * im;
+      var r = a[q], g = a[q + 1], bl = a[q + 2];
+      if (wrap && wrap[p] > 0) {
+        var k = wrap[p], ik = 1 - k;
+        r = r * ik + s[q] * k; g = g * ik + s[q + 1] * k; bl = bl * ik + s[q + 2] * k;
+      }
+      out[q] = r * m + b[q] * im;
+      out[q + 1] = g * m + b[q + 1] * im;
+      out[q + 2] = bl * m + b[q + 2] * im;
       out[q + 3] = 255;
     }
     return new ImageData(out, w, h);
   }
 
   root.FX = root.FX || {};
-  root.FX.greenscreen = { prepare: prepare, composite: composite, chromaAlpha: chromaAlpha, despill: despill, keyChroma: keyChroma, hexRgb: hexRgb };
+  root.FX.greenscreen = { boxMean: boxMean, prepare: prepare, composite: composite, refineAlpha: refineAlpha, wrapWeights: wrapWeights, chromaAlpha: chromaAlpha, despill: despill, keyChroma: keyChroma, hexRgb: hexRgb };
 })(typeof self !== 'undefined' ? self : globalThis);

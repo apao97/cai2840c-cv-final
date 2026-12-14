@@ -22,7 +22,7 @@ const Y2K = ['digicam', 'flash', 'webcam', 'glow', 'glitch', 'crossprocess'];
 const RETRO = ['polaroid', 'sepia', 'vhs', 'pixel', 'halftone', 'noir'];
 const DRAFT = ['blueprint', 'linework', 'crosshatch', 'stipple'];
 const NEW = [...Y2K, ...RETRO];
-const ALL = [...SKETCH, ...NEW, ...DRAFT];
+const ALL = [...SKETCH, ...NEW, ...DRAFT, 'none'];   // Wave M: No filter
 
 /** Small synthetic "photo": colour gradients + a hard-edged block + a checker band. */
 function photo(w = 64, h = 48) {
@@ -82,7 +82,8 @@ test('contract: self.STYLES has exactly the 19 catalog ids (F §1 + H §1a), all
 test('contract: styles.js ids match src/style-catalog.js ids exactly', async () => {
   const cat = await import('../../src/style-catalog.js');
   assert.deepEqual(cat.STYLES.map((s) => s.id).sort(), Object.keys(STYLES).sort());
-  assert.deepEqual(cat.GROUPS.map((g) => g.id), ['sketch', 'y2k', 'retro', 'draft']);
+  assert.deepEqual(cat.GROUPS.map((g) => g.id), ['original', 'sketch', 'y2k', 'retro', 'draft']);
+  assert.deepEqual(cat.stylesInGroup('original').map((s) => s.id), ['none']);
   assert.deepEqual(cat.stylesInGroup('draft').map((s) => s.id), DRAFT);
   for (const id of DRAFT) assert.equal(cat.getStyle(id).noun, 'drawing', id);
   assert.deepEqual(cat.stylesInGroup('sketch').map((s) => s.id), SKETCH);

@@ -1354,6 +1354,10 @@
   });
   // Wave H1: Draft pack.
   Object.assign(root.STYLES, { blueprint, linework, crosshatch, stipple });
+  // Wave M: "No filter" — the camera picture as it is, so Lab effects and green screen show on it.
+  root.STYLES.none = function none(cv, imageData) {
+    return new ImageData(new Uint8ClampedArray(imageData.data), imageData.width, imageData.height);
+  };
   // Wave G: layer stacks (worker calls self.applyStack for 'renderStack').
   root.applyStack = applyStack;
   // Not part of the contract; exposed for tests and the design docs.

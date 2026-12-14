@@ -113,7 +113,7 @@ test('Fast mode: green screen keys on the GPU (note shown), and Live keeps drawi
   await openLab(page, { live: true });
   await page.locator('#lab-fast').check();
   await page.locator('#lab-gs').check();
-  await expect(page.locator('#gs-fast-note')).toHaveText('In Fast mode the colour key is used, and the background stays unfiltered.');
+  await expect(page.locator('#gs-fast-note')).toHaveText('In Fast mode the background stays unfiltered.');
   const h = () => page.evaluate(() => { const c = document.getElementById('live-canvas'); const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let x = 0; for (let i = 0; i < d.length; i += 101) x = (x * 31 + d[i]) | 0; return x; });
   const a = await h();
   await expect.poll(h, { timeout: 5000 }).not.toBe(a);

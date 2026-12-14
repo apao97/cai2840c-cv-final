@@ -25,6 +25,8 @@ import { makeLink, payloadFromHash, readRecipe, recipeFileName, recipeError, MAX
 import { videoFxSupported, makeClip } from './video-fx.js';
 import { GpuFilters, gpuSupported, faceGeometry, easeFaces, loadMaskFile, loadMaskBlob, FAST_FILTERS } from './gpu/gl-filters.js';
 import { createWipe } from './ui/wipe.js';
+import { FaceTracks, MeshTracker, meshDetection, toPixels } from './face-track.js';
+import { drawMeshFx, resetMeshFx } from './mesh-fx.js';
 import { LIVE_EDGES, FAST_EDGES, CPU_RULES, FAST_RULES, ema, capacity, shownEdge, capEdge, startEdge, newAdaptState, adapt } from './live-quality.js';
 import { createLabPanel, XRAY_LABELS } from './ui/lab-panel.js';
 
@@ -367,7 +369,7 @@ el.engineRepair.addEventListener('click', () => openRepair());
  *   stamp   — saved Digicam stampText to reuse
  *   focus   — 'chip' (default), 'topPill', or 'save' (after the Live shutter)
  */
-async function openPhoto(input, { scene, stamp, frameIndex = 0, focus = 'chip', trail = null } = {}) {
+async function openPhoto(input, { scene, stamp, frameIndex = 0, focus = 'chip', trail = null, meshFaces = null } = {}) {
   el.engineStatus.textContent = COPY.preparing;
   // Digicam stamp date (F decision): file.lastModified for uploads, capture time for camera frames;
   // Edit Again reuses the stamp saved with the item.
@@ -378,6 +380,7 @@ async function openPhoto(input, { scene, stamp, frameIndex = 0, focus = 'chip', 
     photo.stampText = (typeof stamp === 'string' && stamp) || stampText(takenAt);
     photo.frameIndex = frameIndex;
     photo.trail = trail;                                   // H-D11: kept in memory only, never stored
+    photo.meshFaces = meshFaces;                           // Wave M: face points of this photo, memory only
     return setPhoto(photo, { scene, focus });
   } catch (err) {
     console.error(err);
@@ -576,6 +579,7 @@ function renderFilters() {
 
 /** Stage classes, labels and badges that follow the look (both Studio and Live). */
 function syncStageState() {
+  if (typeof syncQuickbar === 'function') syncQuickbar();   // Wave M quick effects
   const noun = nounFor(bgStack());
   el.stage.classList.toggle('stage--photo', noun === 'photo');      // sketches and Draft drawings keep paper
   const xray = state.lab.view !== 'final';
@@ -944,6 +948,10 @@ function applyControls() {
   el.strength.value = String(l.strength);
   el.strengthHelp.textContent = s.id === 'polaroid' ? COPY.strengthHelpPolaroid : COPY.strengthHelp;
   const [l1, l2] = s.sliders;
+  // Wave M: "No filter" has nothing to adjust: hide Strength, the two sliders and Reset.
+  for (const n of [el.strength, el.detail, el.contrast]) n.closest('.field').hidden = !!s.noSliders;
+  el.resetSliders.hidden = !!s.noSliders;
+  el.layerControls.classList.toggle('is-empty', !!s.noSliders);
   el.detailLabel.textContent = l1;
   el.contrastLabel.textContent = l2;
   el.detailHelp.textContent = (s.help && s.help[0]) || '';
@@ -1192,7 +1200,7 @@ async function renderPreview() {
     const { imageData: rendered, extras } = await runRender(scene, state.photo.preview, { frameIndex: photoFrame() });
     if (gen !== renderGen) return;
     if (extras && extras.palette) gotPalette(extras.palette);
-    const out = withTrail(rendered);
+    const out = withMesh(withTrail(rendered));
     applyHints(extras, false);
     state.sketchPreview = out;
     drawPreview(out);
@@ -1258,7 +1266,7 @@ async function saveCurrent() {
     const full = canvasImageData(p.fullCanvas);
     const { imageData: rendered } = await runRender(scene, full,
       { supersede: false, transfer: true, timeoutMs: SAVE_TIMEOUT_MS, frameIndex: photoFrame() });
-    const out = withTrail(rendered);                    // H-D11: the Live trail, as it is now
+    const out = withMesh(withTrail(rendered), { save: true });   // H-D11 trail; Wave M face mesh effect
     const sketchCanvas = imageDataToCanvas(out);
     // Create every Blob BEFORE the IndexedDB transaction (skill indexeddb-transactions-blobs).
     const [original, sketch, thumb] = await Promise.all([
@@ -1367,6 +1375,9 @@ function closeLive({ restoreFocus = true, silent = false } = {}) {
   L.open = false;
   L.pendingExit = false;
   L.token++;
+  fastGpu.segPrev = null;                                // Wave M: person mask lives for one Live session
+  meshTracks.reset(); fastTracks.reset(); resetMeshFx(); L.meshFaces = [];   // Wave M: face points: memory only
+  if (fastGpu.gpu) fastGpu.gpu.pmaskReady = false;
   stopLiveLoop();
   stopStream(L.stream);
   L.stream = null;
@@ -1535,6 +1546,7 @@ function liveTick() {
   if (!document.hidden) {
     // Wave L: only when the camera has a new frame (requestVideoFrameCallback), so a 120 Hz
     // screen doesn't re-filter the same 30 fps camera frame four times.
+    if (meshOn()) maybeStepMesh();                       // Wave M: face mesh runs beside either path
     if (fastActive()) { if (newVideoFrame()) renderFast(); }   // Wave I: GPU path
     else if (!L.busy && state.engineReady && newVideoFrame()) sendLiveFrame();
   }
@@ -1554,6 +1566,10 @@ async function sendLiveFrame() {
   L.busy = true;
   const token = L.token;
   const scene = currentScene(L.stamp);
+  // Wave M: with detailed tracking, Face sparkle follows the face mesh (memory only, never saved)
+  if (scene.overlays && scene.overlays.on && meshReady()) {
+    scene.trackedFaces = liveMeshFaces().map((f) => ({ cx: f.cx, cy: f.cy, eye: f.eye, angle: f.angle, re: f.re, le: f.le, nose: f.nose }));
+  }
   // Recordings never show X-ray. Without extras.final from the worker, record the final picture.
   if (L.recorder && scene.view !== 'final' && !L.hasFinalExtra) scene.view = 'final';
   const keepInput = liveWipe.open;                       // Compare needs the input frame afterwards
@@ -1593,6 +1609,11 @@ function drawLive(shown, final) {
     // Never resize while recording: the captured stream would change size mid-clip.
     if ((c.width !== final.width || c.height !== final.height) && !L.recorder) { c.width = final.width; c.height = final.height; }
     c.getContext('2d').putImageData(final, 0, 0);
+    // Wave M: face mesh effects on the finished picture (shown, recorded and in the Output Window)
+    if (meshFxOn() && drawMeshFx(c.getContext('2d'), liveMeshFaces(), meshFxOpts(c)) && shown === final) {
+      shown = c;
+      L.lastResult = c;
+    }
   }
   liveWipe.compose(shown, L.lastInput);
 }
@@ -1631,7 +1652,7 @@ function checkLiveSpeed() {
   if (fastActive()) {
     if (!L.fastQuality || !L.fastFrames) return;
     L.fastFrames = 0;
-    const cap = capEdge(FAST_EDGES, { shown: liveShownEdge(), videoEdge: videoEdge(), floor: 720 });
+    const cap = capEdge(FAST_EDGES, { shown: liveShownEdge(), videoEdge: videoEdge(), floor: 1280 });
     if (!L.recorder) L.fastQuality = adapt(L.fastQuality, { fps: capacity(L.fastMs), ladder: FAST_EDGES, cap, rules: FAST_RULES });
     return;
   }
@@ -1682,7 +1703,7 @@ function setupQuality() {
   const edge = L.recorder ? L.edge : startEdge(LIVE_EDGES, { cores: navigator.hardwareConcurrency || 4, memory: navigator.deviceMemory || 4, cap });
   L.quality = newAdaptState(edge);
   L.edge = edge;
-  L.fastQuality = newAdaptState(capEdge(FAST_EDGES, { shown, videoEdge: vEdge, floor: 720 }));
+  L.fastQuality = newAdaptState(capEdge(FAST_EDGES, { shown, videoEdge: vEdge, floor: 1280 }));
   L.sceneSig = sceneSignature();
 }
 function sceneSignature() {
@@ -1774,8 +1795,9 @@ async function takePhoto() {
       }
     } catch (_) { /* no trail: the photo still opens */ }
   }
+  const meshFaces = meshReady() ? liveMeshFaces() : null;   // Wave M: the faces of this very frame
   closeLive({ restoreFocus: false, silent: true });          // stops all tracks
-  const loaded = await openPhoto(frame, { focus: 'save', frameIndex, trail });
+  const loaded = await openPhoto(frame, { focus: 'save', frameIndex, trail, meshFaces });
   if (loaded) { await loaded.rendered; announce(COPY.photoReady); el.save.focus({ preventScroll: true }); }
 }
 
@@ -3148,7 +3170,7 @@ clipfx.back.addEventListener('click', () => {
 // ======================================================================================
 const FAST_EDGE = 1280;          // long edge of the Live GPU render before Wave L sizing starts
 const FAST_FACE_EDGE = 320;      // frames sent to YuNet
-const FAST_FACE_MS = 100;        // ≤ 10 face detections a second
+const FAST_FACE_MS = 33;         // Wave M: up to ~30 face detections a second, smoothed with One Euro
 const FAST_MASK_URL = '/assets/masks/heart-shades.png';
 state.fast = { on: false, kind: 'vhs', a: 50, b: 50, strength: 100, mask: { on: false, custom: false, name: '' } };
 const fastGpu = {
@@ -3193,16 +3215,15 @@ const fastLayers = (f = state.fast) => [{ style: `fast-${f.kind}`, params: { det
 const fastOpts = (f, faces) => ({ kind: f.kind, a: f.a / 100, b: f.b / 100, strength: f.strength / 100, time: performance.now() / 1000, faces,
   gs: fastGreenScreen() });
 
-/** Faces for this frame, in output pixels: ease toward the latest detection; drop after 0.5 s unseen. */
+/**
+ * Faces for this frame, in output pixels. Wave M: from the face mesh when detailed tracking is
+ * ready; otherwise YuNet detections smoothed with One Euro per face (FaceTracks). Dropped after 0.5 s.
+ */
 function stepFaces(w, h) {
   if (!state.fast.mask.on || !fastGpu.maskReady) return [];
+  if (meshReady()) { fastGpu.faces = liveMeshFaces().map((f) => toPixels(f, w, h)); return fastGpu.faces; }
   if (performance.now() - fastGpu.faceSeenAt > 500) fastGpu.target = [];
-  const tgt = fastGpu.target.map((g) => ({ cx: g.cx * w, cy: g.cy * h, eye: g.eye * w, angle: g.angle }));
-  if (fastGpu.lastW && fastGpu.lastW !== w) {
-    const k = w / fastGpu.lastW;
-    fastGpu.faces = fastGpu.faces.map((g) => ({ ...g, cx: g.cx * k, cy: g.cy * k, eye: g.eye * k }));
-  }
-  fastGpu.faces = tgt.length ? easeFaces(fastGpu.faces, tgt, 0.35) : [];
+  fastGpu.faces = fastGpu.target.map((f) => ({ cx: f.cx * w, cy: f.cy * h, eye: f.eye * w, angle: f.angle }));
   return fastGpu.faces;
 }
 
@@ -3219,10 +3240,10 @@ async function maybeDetectFaces() {
   try {
     const faces = await engine.detectFaces(frame);
     if (token !== L.token || !Array.isArray(faces)) return;
-    fastGpu.target = faces.map((f) => {
+    fastGpu.target = fastTracks.update(faces.map((f) => {
       const g = faceGeometry(f);
       return { cx: g.cx / fw, cy: g.cy / fh, eye: g.eye / fw, angle: g.angle };
-    });
+    }), performance.now() / 1000);
     if (faces.length) fastGpu.faceSeenAt = performance.now();
   } catch (_) { /* skip this detection; drawing goes on */ } finally {
     fastGpu.faceBusy = false;
@@ -3245,13 +3266,14 @@ function renderFast() {
   const rc = L.resultCanvas;
   if ((rc.width !== w || rc.height !== h) && !L.recorder) { rc.width = w; rc.height = h; }
   rc.getContext('2d').drawImage(fastGpu.gpu.canvas, 0, 0, rc.width, rc.height);   // same task as render()
+  if (meshFxOn()) drawMeshFx(rc.getContext('2d'), liveMeshFaces(), meshFxOpts(rc));   // Wave M
   const lc = el.liveCanvas;
   if (lc.width !== rc.width || lc.height !== rc.height) { lc.width = rc.width; lc.height = rc.height; }
   lc.getContext('2d').drawImage(rc, 0, 0);
   L.fastFrames = (L.fastFrames || 0) + 1;
   L.fastMs = ema(L.fastMs, performance.now() - t0);     // drawImage of the GL canvas waits for the GPU
   onLiveFrameOk();
-  if (state.fast.mask.on) maybeDetectFaces();
+  if (state.fast.mask.on && !meshReady()) maybeDetectFaces();
 }
 
 /** Fast shutter: render the frame at save size on the GPU and save it straight to the gallery. */
@@ -3266,6 +3288,7 @@ async function takeFastPhoto() {
   if (!fastGpu.gpu.render(el.liveVideo, w, h, fastOpts(f, faces))) return;
   const out = makeCanvas(w, h);
   out.getContext('2d').drawImage(fastGpu.gpu.canvas, 0, 0);
+  if (meshFxOn()) drawMeshFx(out.getContext('2d'), liveMeshFaces(), { ...meshFxOpts(out), still: true });   // Wave M
   el.liveCanvas.animate && el.liveCanvas.animate([{ opacity: 0.4 }, { opacity: 1 }], { duration: 120 });
   announce(COPY.photoTaken);
   try {
@@ -3295,6 +3318,7 @@ function syncFastUi() {
   el.liveCompare.hidden = on;
   if (on) liveWipe.hide();
   el.live.classList.toggle('is-fast', on);
+  syncQuickbar();
 }
 
 let fastPrefsTimer = 0;
@@ -3424,11 +3448,40 @@ function fastGreenScreen() {
   if (!g || !g.on) return null;
   const src = g.bg === 'image' ? gsMedia.image : g.bg === 'video' ? gsMedia.video : null;
   if (src && fastGpu.gpu && (g.bg === 'video' || gpuBgDirty)) { fastGpu.gpu.setBackground(src); gpuBgDirty = false; }
+  const person = g.key === 'person';
+  if (person) maybeFastPersonMask();
   return {
+    key: person ? 'person' : 'chroma',
     color: g.color, tolerance: g.tolerance / 100, softness: g.softness / 100, spill: g.spill / 100,
-    // Fast mode keys by colour, so a blurred backdrop would just be blurred green: use the colour
-    bg: g.bg === 'blur' || ((g.bg === 'image' || g.bg === 'video') && !src) ? 'color' : g.bg, bgColor: g.bgColor,
+    wrap: (g.wrap == null ? 40 : g.wrap) / 100,
+    // with a colour key a blurred backdrop would just be blurred green: use the colour there
+    bg: (g.bg === 'blur' && !person) || ((g.bg === 'image' || g.bg === 'video') && !src) ? 'color' : g.bg, bgColor: g.bgColor,
   };
+}
+
+/**
+ * Wave M: Fast mode person cutout. One PP-HumanSeg request at a time in the worker (192×192), smoothed
+ * over frames here and uploaded as a texture; the GPU sharpens the edge at full size. Kept in memory
+ * for this Live session only.
+ */
+async function maybeFastPersonMask() {
+  if (fastGpu.segBusy || !fastGpu.gpu || models.status('pphumanseg').state !== 'ready') return;
+  if (!fastGpu.segCanvas) fastGpu.segCanvas = makeCanvas(1, 1);
+  const frame = grabFrame(el.liveVideo, fastGpu.segCanvas, 384);
+  if (!frame) return;
+  const token = L.token;
+  fastGpu.segBusy = true;
+  try {
+    const r = await engine.personMask(frame);
+    if (token !== L.token || !r || !fastGpu.gpu) return;
+    const prev = fastGpu.segPrev;
+    const m = r.mask;
+    if (prev && prev.length === m.length) for (let i = 0; i < m.length; i++) m[i] = (prev[i] * 0.35 + m[i] * 0.65) | 0;
+    fastGpu.segPrev = m;
+    fastGpu.gpu.setPersonMask(m, r.size);
+  } catch (_) { /* skip; next frame tries again */ } finally {
+    fastGpu.segBusy = false;
+  }
 }
 
 // ======================================================================================
@@ -3492,6 +3545,153 @@ liveOutputBtn.addEventListener('click', () => {
   announce('Output Window opened. Capture it in OBS Studio and press Start Virtual Camera.');
 });
 
+// ======================================================================================
+// Wave M — face tracking: One Euro smoothing, MediaPipe Face Mesh (detailed), mesh effects
+// ======================================================================================
+const meshT = new MeshTracker();
+const meshTracks = new FaceTracks({ maxFaces: 3 });
+const fastTracks = new FaceTracks({ maxFaces: 4 });
+state.faceMesh = false;                                   // "Detailed face tracking" (setting faceMesh)
+L.meshFaces = [];
+meshT.addEventListener('state', () => {
+  if (labPanel) labPanel.render();
+  if (meshT.state === 'ready' && state.photo && !L.open && state.lab.mesh.on) filtersChanged();
+});
+const meshOn = () => !!(state.faceMesh || state.lab.mesh.on);
+const meshReady = () => meshOn() && meshT.state === 'ready';
+const meshFxOn = () => !!(state.lab.mesh.on && meshReady());
+const meshFxOpts = (c) => ({ kind: state.lab.mesh.kind, strength: state.lab.mesh.strength / 100, w: c.width, h: c.height });
+/** Tracked faces for this moment (normalized), or [] when stale. */
+function liveMeshFaces() { return meshReady() && performance.now() - (L.meshAt || 0) < 600 ? (L.meshFaces || []) : []; }
+
+function setTracking(on) {
+  state.faceMesh = !!on;
+  db.setSetting('faceMesh', state.faceMesh).catch(() => {});
+  if (meshOn()) meshT.load();
+  else { meshTracks.reset(); L.meshFaces = []; }
+  if (labPanel) labPanel.render();
+}
+
+/** Live: one face mesh request at a time, on new camera frames only. */
+async function maybeStepMesh() {
+  if (!meshReady() || meshT.busy) return;
+  const v = el.liveVideo;
+  if (!v.videoWidth || v.readyState < 2 || (L.vfOn && L.meshSeq === L.vfSeq)) return;
+  L.meshSeq = L.vfSeq;
+  const token = L.token;
+  const raw = await meshT.detect(v);
+  if (!raw || token !== L.token || !L.open) return;
+  const aspect = v.videoWidth / v.videoHeight;
+  L.meshFaces = meshTracks.update(raw.map((r) => meshDetection(r, aspect)), performance.now() / 1000);
+  L.meshAt = performance.now();
+}
+
+/** Studio: the mesh effect on a still (faces found once per photo, kept in memory with it). */
+function withMesh(imageData, { save = false } = {}) {
+  const p = state.photo;
+  if (!imageData || !p || !state.lab.mesh.on) return imageData;
+  if (!p.meshFaces) {
+    if (meshT.state !== 'ready') { meshT.load(); return imageData; }   // re-rendered when ready
+    if (!p.meshPending && !save) {
+      p.meshPending = true;
+      const c = imageDataToCanvas(p.preview);
+      meshT.detect(c, { still: true }).then((raw) => {
+        p.meshPending = false;
+        if (!raw || state.photo !== p) return;
+        const aspect = p.preview.width / p.preview.height;
+        p.meshFaces = raw.map((r) => meshDetection(r, aspect));
+        filtersChanged();
+      });
+    }
+    return imageData;
+  }
+  if (!p.meshFaces.length) return imageData;
+  const c = imageDataToCanvas(imageData);
+  drawMeshFx(c.getContext('2d'), p.meshFaces, { ...meshFxOpts(c), still: true, t: 1 });
+  return c.getContext('2d').getImageData(0, 0, c.width, c.height);
+}
+
+// ---------- Wave M: quick effects bar (index.html #quickbar) ----------
+var qb = {                                                // var: syncStageState may run before this line
+  bar: document.getElementById('quickbar'),
+  none: document.getElementById('qb-none'), fast: document.getElementById('qb-fast'),
+  gs: document.getElementById('qb-gs'), face: document.getElementById('qb-face'), more: document.getElementById('qb-more'),
+  prevStack: null,                                        // what "No filter" turns back on
+};
+const isNoFilter = () => state.editSide !== 'person' && state.stack.length === 1 && state.stack[0].style === 'none';
+function syncQuickbar() {
+  if (!qb || !qb.bar) return;
+  qb.none.setAttribute('aria-pressed', String(isNoFilter()));
+  qb.fast.hidden = !(L.open && fastGpu.supported);
+  qb.fast.setAttribute('aria-pressed', String(!!(L.open && state.fast.on)));
+  qb.gs.setAttribute('aria-pressed', String(!!state.lab.greenscreen.on));
+  qb.face.setAttribute('aria-pressed', String(!!state.lab.mesh.on));
+}
+function labChanged(what) {
+  labPanel.render();
+  syncStageState();
+  filtersChanged();
+  if (what === 'greenscreen' || what === 'mesh') persistPrefs();
+}
+qb.none.addEventListener('click', () => {
+  if (state.editSide === 'person') setEditSide('background', { quiet: true });
+  if (isNoFilter()) {
+    const back = qb.prevStack && qb.prevStack.length ? qb.prevStack : [{ style: DEFAULT_STYLE, strength: 100 }];
+    state.stack = back.map((l) => ({ ...l }));
+    qb.prevStack = null;
+    announce(`Filters back on: ${orderText()}.`);
+  } else {
+    qb.prevStack = state.stack.map((l) => ({ ...l }));
+    state.stack = [{ style: 'none', strength: 100 }];
+    announce('No filter. Your real picture; Lab effects still work.');
+  }
+  state.selected = 0;
+  state.shownGroup = styleOf(sel().style).group;
+  renderFilters();
+  filtersChanged();
+});
+qb.fast.addEventListener('click', () => {
+  if (L.recorder) { liveNote("Fast mode can't change while recording."); return; }
+  state.fast.on = !state.fast.on;
+  fastApi.changed('on');
+  labPanel.render();
+  announce(`Fast mode ${state.fast.on ? 'on' : 'off'}.`);
+});
+qb.gs.addEventListener('click', () => {
+  const g = state.lab.greenscreen;
+  g.on = !g.on;
+  if (g.on && g.key === 'person') models.ensure('pphumanseg').then(filtersChanged, () => { g.key = 'chroma'; labPanel.render(); filtersChanged(); });
+  announce(`Green screen ${g.on ? 'on' : 'off'}.${g.on ? ' Adjust it in All effects.' : ''}`);
+  labChanged('greenscreen');
+});
+qb.face.addEventListener('click', () => {
+  const m = state.lab.mesh;
+  m.on = !m.on;
+  if (m.on) meshT.load();
+  announce(`Face effects ${m.on ? 'on' : 'off'}.${m.on ? ' Open your mouth or blink to see them react.' : ''}`);
+  labChanged('mesh');
+});
+qb.more.addEventListener('click', () => {
+  const wideSection = el.labSection.isConnected && !el.labSection.closest('[hidden]') && el.labSection.offsetParent !== null;
+  if (wideSection) {
+    labPanel.setSectionOpen(true);
+    el.labSection.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+    const t = document.getElementById('lab-section-toggle');
+    if (t) t.focus({ preventScroll: true });
+  } else {
+    labPanel.openSheet(L.open ? el.liveLab : el.studioLab);
+  }
+});
+
+if (DEBUG) Object.assign(globalThis.__sketchStudio, { meshT, fastGpu, liveMeshFaces });   // Wave M test hooks
+
+const meshApi = {
+  tracking: () => ({ on: meshOn(), state: meshT.state, error: meshT.error }),
+  setTracking,
+  context: () => ({ live: L.open }),
+  announce,
+};
+
 labPanel = createLabPanel({
   section: el.labSection,
   sheet: el.labSheet,
@@ -3509,7 +3709,9 @@ labPanel = createLabPanel({
   h3: h3Api,
   fast: fastApi,
   gs: gsApi,
+  mesh: meshApi,
   onChange: (lab, what) => {
+    if (what === 'mesh' && lab.mesh.on) meshT.load();
     if (what === 'split') onSplitChanged();
     if (what === 'split' || what === 'overlays') { state.hints = { noPerson: false, noFace: false }; renderBadges(); }
     syncStageState();
@@ -3527,6 +3729,8 @@ async function init() {
     state.settings = await db.getSettings();
     restorePrefs(state.settings);
     restoreFast(state.settings.fast);                    // Wave I
+    state.faceMesh = state.settings.faceMesh === true;   // Wave M
+    if (meshOn()) meshT.load();
     restoreGsMedia(state.settings).then(() => { labPanel.render(); if (state.lab.greenscreen.on) filtersChanged(); });   // Wave K
     if (state.lab.greenscreen.on && state.lab.greenscreen.key === 'person') models.ensure('pphumanseg').then(filtersChanged, () => { state.lab.greenscreen.key = 'chroma'; labPanel.render(); });
     if (state.fast.on && state.fast.mask.on) models.ensure('yunet').catch(() => { state.fast.mask.on = false; labPanel.render(); });

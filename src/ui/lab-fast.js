@@ -23,7 +23,7 @@ const C = {
   notLive: 'Works in Live.',
   gpuFailed: 'Fast mode stopped because the graphics chip was reset. Your usual filters are on. Reload the page to try again.',
   kindLegend: 'Fast filter',
-  hints: { vhs: 'Tape wobble, glitches and dithered colour.', sketch: 'Pencil lines and shading.', dots: 'Round paint dots, like pointillism.' },
+  hints: { vhs: 'Tape wobble, glitches and dithered colour.', sketch: 'Pencil lines and shading.', dots: 'Round paint dots, like pointillism.', none: 'The camera picture as it is, for masks and green screen.' },
   strength: 'Strength',
   strengthHelp: 'How much of the filter shows over the camera picture.',
   sliderHelp: 'Higher = more.',
@@ -172,6 +172,7 @@ export function createFastRows({ h, api }) {
     const f = FAST_FILTERS.find((x) => x.id === s.kind) || FAST_FILTERS[0];
     a.lab.textContent = f.sliders[0];
     b.lab.textContent = f.sliders[1];
+    a.node.hidden = b.node.hidden = str.node.hidden = !!f.noSliders;   // Wave M: No filter has no sliders
     for (const [fld, v] of [[a, s.a], [b, s.b], [str, s.strength]]) { fld.input.value = String(v); fld.out.textContent = String(v); }
     str.input.setAttribute('aria-valuetext', `${s.strength} percent`);
     // mask
