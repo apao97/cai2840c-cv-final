@@ -1,19 +1,21 @@
-// src/ui/lab-mesh.js — Lab › Face & hands (Waves M–N)
+// src/ui/lab-mesh.js — Lab › Face, hands & things (Waves M–O)
 //
 // Built into the Lab content by ui/lab-panel.js when `o.mesh` is given. Three rows:
 //   1. "Detailed face tracking": MediaPipe Face Mesh (478 points, up to 3 faces), ~10 MB the first time.
 //      When on, it also places Face sparkle and the Fast mode mask.
 //   2. "Face effects": getLab().mesh {on, kinds[], strength} — cute stickers and glow effects, several at once.
 //   3. "Hand powers": getLab().hands {on, kinds[], strength} — MediaPipe Hands, Live only.
+//   4. "Things" (Wave O): getLab().objects {on, kinds[], strength} — NanoDet-Plus in the worker, Live and photos.
 // The page owns the trackers through `api`:
 //   api = { tracking() → {on, state, error}, setTracking(on), hands() → {state, error}, loadHands(),
-//           context() → {live}, announce(text) }
+//           context() → {live}, announce(text), objects() → {state, loaded, total}, loadObjects() }
 
 import { MESH_CUTE, MESH_GLOW, MESH_LABELS, MESH_HINTS } from '../mesh-fx.js';
 import { HAND_KINDS, HAND_LABELS, HAND_HINTS } from '../hand-fx.js';
+import { OBJECT_KINDS, OBJECT_LABELS, OBJECT_HINTS } from '../object-fx.js';
 
 const C = {
-  group: 'Face & hands',
+  group: 'Face, hands & things',
   track: 'Detailed face tracking',
   trackDesc: 'Follows 478 points on up to 3 faces, for steadier sparkle and masks and for face effects. Runs on this device; nothing is saved.',
   size: 'About 10 MB download, first time only',
@@ -28,6 +30,11 @@ const C = {
   handsLoading: 'Loading hand tracking…',
   handsError: "Hand tracking couldn't start on this device.",
   handsPhoto: 'Hand powers work in Live. Photos you take keep them.',
+  things: 'Things',
+  thingsDesc: 'Effects on the things the camera recognises: cups, pets, snacks, phones and 70+ more. Found on this device; nothing is sent.',
+  thingsSize: 'About 3.8 MB download, first time only',
+  thingsLoading: 'Loading the object finder…',
+  thingsError: "The object finder couldn't load. Check your connection and try again.",
   strength: 'Strength', strengthHelp: 'How strongly the effects show.',
   photoNote: 'On photos, face effects are placed once on each face found.',
 };
@@ -134,6 +141,34 @@ export function createMeshRows({ h, getLab, onChange, api }) {
     h('div', { class: 'lab-row__head' }, h('label', { class: 'lab-row__name', for: 'lab-hands', text: C.hands }), hsw),
     h('p', { class: 'lab-row__desc', id: 'lab-hands-desc', text: C.handsDesc }), hSize, hStatus, hError, hControls);
 
+  // ----- things row (Wave O) -----
+  const objectsOf = () => getLab().objects;
+  const osw = h('input', { type: 'checkbox', class: 'switch', id: 'lab-objects', role: 'switch', 'aria-describedby': 'lab-objects-desc' });
+  osw.addEventListener('change', () => {
+    const b = objectsOf();
+    if (osw.checked && !b.kinds.length) b.kinds = ['labels'];
+    b.on = osw.checked;
+    if (osw.checked && api.loadObjects) api.loadObjects();
+    onChange(getLab(), 'objects');
+    api.announce(`${C.things} ${osw.checked ? 'on' : 'off'}.`);
+    render();
+  });
+  const okinds = checks('object-kind', C.things, [[null, OBJECT_KINDS, OBJECT_LABELS, OBJECT_HINTS, 'object-']], objectsOf, (k, on) => {
+    if (on && api.loadObjects) api.loadObjects();
+    onChange(getLab(), 'objects');
+    api.announce(`${OBJECT_LABELS[k]} ${on ? 'on' : 'off'}.`);
+    render();
+  });
+  const oStr = strengthField('objects-strength');
+  oStr.input.addEventListener('input', () => { oStr.out.textContent = oStr.input.value; objectsOf().strength = Number(oStr.input.value); onChange(getLab(), 'objects'); });
+  const oSize = h('p', { class: 'lab-row__note', id: 'lab-objects-size', text: C.thingsSize });
+  const oStatus = h('p', { class: 'lab-row__progress-text', id: 'lab-objects-status', role: 'status' });
+  const oError = h('p', { class: 'lab-row__error', id: 'lab-objects-error', role: 'alert', hidden: true, text: C.thingsError });
+  const oControls = h('div', { class: 'lab-row__controls', id: 'lab-objects-controls', hidden: true }, okinds, oStr.node);
+  const objectsRow = h('li', { class: 'lab-row', 'data-feature': 'objects' },
+    h('div', { class: 'lab-row__head' }, h('label', { class: 'lab-row__name', for: 'lab-objects', text: C.things }), osw),
+    h('p', { class: 'lab-row__desc', id: 'lab-objects-desc', text: C.thingsDesc }), oSize, oStatus, oError, oControls);
+
   function syncChecks(root, kinds) {
     for (const input of root.querySelectorAll('input[type="checkbox"]')) input.checked = kinds.includes(input.value);
   }
@@ -163,12 +198,24 @@ export function createMeshRows({ h, getLab, onChange, api }) {
     hStatus.hidden = !hStatus.textContent;
     hError.hidden = ht.state !== 'error';
     hNote.hidden = live;
+    const o = objectsOf() || { on: false, kinds: [], strength: 90 };
+    const om = api.objects ? api.objects() : { state: 'none' };
+    osw.checked = !!o.on;
+    objectsRow.classList.toggle('is-on', !!o.on);
+    oControls.hidden = !o.on;
+    syncChecks(okinds, o.kinds || []);
+    oStr.input.value = String(o.strength); oStr.out.textContent = String(o.strength);
+    oStr.input.setAttribute('aria-valuetext', `${o.strength} percent`);
+    oSize.hidden = om.state === 'ready';
+    oStatus.textContent = om.state === 'loading' ? `${C.thingsLoading} ${om.total ? Math.round((100 * om.loaded) / om.total) : 0}%` : '';
+    oStatus.hidden = !oStatus.textContent;
+    oError.hidden = om.state !== 'failed';
   }
 
   const groups = [
     h('section', { class: 'lab__group', 'aria-labelledby': 'lab-face-heading', id: 'lab-group-face' },
       h('h3', { class: 'lab__heading', id: 'lab-face-heading', text: C.group }),
-      h('ul', { class: 'lab__rows' }, trackRow, fxRow, handsRow)),
+      h('ul', { class: 'lab__rows' }, trackRow, fxRow, handsRow, objectsRow)),
   ];
   return { groups, render };
 }

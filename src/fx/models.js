@@ -5,7 +5,7 @@
  *
  *   FX.models.MODELS                      { name: {file, bytes, licence} }
  *   FX.models.load(name, {signal?, onProgress?, cv?}) → Promise<path>   path in OpenCV's virtual FS
- *     names: 'yunet' | 'pphumanseg' (or the .onnx file name). cv defaults to self.cv / self.Module.
+ *     names: 'yunet' | 'pphumanseg' | 'nanodet' (or the .onnx file name). cv defaults to self.cv / self.Module.
  *   FX.models.path(name)                  → path string if loaded in this worker, else null
  *   FX.models.isLoaded(name)              → boolean
  *   FX.models.cancel(name)                → aborts an in-flight load (rejects with reason 'cancelled')
@@ -32,11 +32,13 @@
   var MODELS = {
     yunet: { file: 'face_detection_yunet_2023mar.onnx', bytes: 232589, licence: 'MIT' },
     pphumanseg: { file: 'human_segmentation_pphumanseg_2023mar.onnx', bytes: 6163938, licence: 'Apache-2.0' },
+    nanodet: { file: 'object_detection_nanodet_2022nov.onnx', bytes: 3800954, licence: 'Apache-2.0' },   // Wave O: objects
   };
   // Also accept the file name itself as the model name.
   var ALIASES = {
     'face_detection_yunet_2023mar.onnx': 'yunet',
     'human_segmentation_pphumanseg_2023mar.onnx': 'pphumanseg',
+    'object_detection_nanodet_2022nov.onnx': 'nanodet',
   };
 
   var loaded = {};     // name -> FS path (this worker only)

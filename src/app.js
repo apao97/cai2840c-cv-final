@@ -29,6 +29,7 @@ import { FaceTracks, MeshTracker, meshDetection, toPixels } from './face-track.j
 import { FaceFx, MESH_CUTE, MESH_GLOW, MESH_LABELS, MESH_HINTS } from './mesh-fx.js';
 import { HandTracker, handDetection, withGestures, newHandTracks } from './hand-track.js';
 import { HandFx, HAND_KINDS, HAND_LABELS, HAND_HINTS } from './hand-fx.js';
+import { ObjectFx, OBJECT_KINDS, OBJECT_LABELS, OBJECT_HINTS, objectDetection, newObjectTracks } from './object-fx.js';
 import { LIVE_EDGES, FAST_EDGES, CPU_RULES, FAST_RULES, ema, capacity, shownEdge, capEdge, startEdge, newAdaptState, adapt } from './live-quality.js';
 import { createLabPanel, XRAY_LABELS } from './ui/lab-panel.js';
 
@@ -1380,7 +1381,8 @@ function closeLive({ restoreFocus = true, silent = false } = {}) {
   L.token++;
   fastGpu.segPrev = null;                                // Wave M: person mask lives for one Live session
   meshTracks.reset(); fastTracks.reset(); handTracks.reset(); faceFx.reset(); handFx.reset();   // Waves M–N: memory only
-  L.meshFaces = []; L.hands = []; L.fxHas = false;
+  if (objectTracks) objectTracks.reset(); if (objectFx) objectFx.reset();                       // Wave O
+  L.meshFaces = []; L.hands = []; L.objects = []; L.fxHas = false;
   if (typeof closeEffects === 'function') closeEffects({ restoreFocus: false });
   if (fastGpu.gpu) fastGpu.gpu.pmaskReady = false;
   stopLiveLoop();
@@ -2682,10 +2684,12 @@ function withTrail(imageData) {
   return ctx.getImageData(0, 0, w, h);
 }
 
-const MODEL_BYTES = { pphumanseg: 6163938, yunet: 232589 };
+const MODEL_BYTES = { pphumanseg: 6163938, yunet: 232589, nanodet: 3800954 };
 const modelState = { pphumanseg: { state: 'none', loaded: 0, total: MODEL_BYTES.pphumanseg },
-  yunet: { state: 'none', loaded: 0, total: MODEL_BYTES.yunet } };
-const modelKey = (name) => (String(name).includes('yunet') ? 'yunet' : String(name).includes('pphumanseg') ? 'pphumanseg' : name);
+  yunet: { state: 'none', loaded: 0, total: MODEL_BYTES.yunet },
+  nanodet: { state: 'none', loaded: 0, total: MODEL_BYTES.nanodet } };          // Wave O: Things
+const modelKey = (name) => (String(name).includes('yunet') ? 'yunet' : String(name).includes('pphumanseg') ? 'pphumanseg'
+  : String(name).includes('nanodet') ? 'nanodet' : name);
 const models = {
   status: (name) => modelState[modelKey(name)] || { state: 'none' },
   async ensure(name) {
@@ -2717,6 +2721,7 @@ engine.addEventListener('progress', (e) => {
   m.loaded = d.loaded || 0;
   if (d.total) m.total = d.total;
   if (labPanel) labPanel.render();
+  if (modelKey(d.model) === 'nanodet' && typeof renderEffects === 'function') renderEffects();
 });
 engine.addEventListener('model', (e) => {
   const d = e.detail || {};
@@ -3561,6 +3566,8 @@ const handTracks = newHandTracks();
 const fastTracks = new FaceTracks({ maxFaces: 4 });
 const faceFx = new FaceFx();
 const handFx = new HandFx();
+var objectTracks = newObjectTracks();                     // var: the camera reset above may run before this line
+var objectFx = new ObjectFx();
 state.faceMesh = false;                                   // "Detailed face tracking" (setting faceMesh)
 L.meshFaces = [];
 L.hands = [];
@@ -3598,6 +3605,7 @@ function setTracking(on) {
  * tracking on, they take turns (odd/even camera frames) so the page stays smooth.
  */
 function maybeTrack() {
+  maybeStepObjects();                                     // Wave O: in the worker, not on the page
   const both = meshOn() && handsOn();
   const turn = both ? (L.vfSeq % 2 === 0 ? 'mesh' : 'hands') : meshOn() ? 'mesh' : handsOn() ? 'hands' : '';
   if (turn === 'mesh' || (both && handT.busy)) maybeStepMesh();
@@ -3628,12 +3636,47 @@ async function maybeStepHands() {
   L.handsAt = performance.now();
 }
 
+// ---------- Wave O: Things (NanoDet-Plus objects in the worker) ----------
+const objectKinds = () => (state.lab.objects && state.lab.objects.on ? state.lab.objects.kinds || [] : []);
+const objectsWanted = () => objectKinds().length > 0 || (L.open && effectsWants('objects'));
+const objectsReady = () => models.status('nanodet').state === 'ready';
+const objectFxOpts = (c) => ({ kinds: objectKinds(), strength: (state.lab.objects ? state.lab.objects.strength : 90) / 100, w: c.width, h: c.height });
+function liveObjects() { return objectsReady() && performance.now() - (L.objectsAt || 0) < 1500 ? (L.objects || []) : []; }
+/** Ask for the object finder (3.8 MB, first time) and re-render when it arrives. */
+function ensureObjects() {
+  if (objectsReady()) return;
+  models.ensure('nanodet').then(() => { filtersChanged(); if (typeof renderEffects === 'function') renderEffects(); },
+    () => { if (typeof renderEffects === 'function') renderEffects(); if (L.open) liveNote("The object finder couldn't load. Check your connection.", 5000); });
+}
+/**
+ * Live: one object request at a time, at most ~3 a second (the worker also runs the filters),
+ * on a 416-px copy of the newest camera frame. Boxes are smoothed per object (One Euro).
+ */
+async function maybeStepObjects() {
+  if (!objectsWanted() || !objectsReady() || L.objBusy || !state.engineReady) return;
+  const now = performance.now();
+  if (now - (L.objAt || 0) < (fastActive() ? 250 : 400)) return;
+  const v = el.liveVideo;
+  if (!v.videoWidth || v.readyState < 2) return;
+  if (!L.objCanvas) L.objCanvas = makeCanvas(1, 1);
+  const frame = grabFrame(v, L.objCanvas, 416);
+  if (!frame) return;
+  L.objBusy = true; L.objAt = now;
+  const token = L.token;
+  try {
+    const found = await engine.detectObjects(frame, { timeoutMs: 6000 });
+    if (!found || token !== L.token || !L.open) return;
+    L.objects = objectTracks.update(found.map(objectDetection), performance.now() / 1000);
+    L.objectsAt = performance.now();
+  } catch (_) { /* next frame tries again */ } finally { L.objBusy = false; }
+}
+
 /**
  * Live: face effects and hand powers drawn on an overlay the size of the result canvas, then onto
  * it (so they are shown, recorded, sent to the Output Window, and kept by the shutter).
  */
 function drawPageFx(target) {
-  const on = meshFxOn() || (handKinds().length && handT.state === 'ready');
+  const on = meshFxOn() || (handKinds().length && handT.state === 'ready') || (objectKinds().length && objectsReady());
   if (!on) { L.fxHas = false; return false; }
   const w = target.width, h = target.height;
   if (!L.fxCanvas) L.fxCanvas = makeCanvas(1, 1);
@@ -3643,6 +3686,7 @@ function drawPageFx(target) {
   let drew = false;
   if (meshFxOn()) drew = faceFx.draw(ctx, liveMeshFaces(), meshFxOpts(c)) || drew;
   if (handKinds().length && handT.state === 'ready') drew = handFx.draw(ctx, liveHands(), handFxOpts(c)) || drew;
+  if (objectKinds().length && objectsReady()) drew = objectFx.draw(ctx, liveObjects(), objectFxOpts(c)) || drew;
   L.fxHas = drew;
   if (drew) target.getContext('2d').drawImage(c, 0, 0);
   return drew;
@@ -3660,11 +3704,12 @@ function fxSnapshot() {
 function withMesh(imageData, { save = false } = {}) {
   const p = state.photo;
   if (!imageData || !p) return imageData;
-  if (p.fxLayer && (meshKinds().length || handKinds().length)) {
+  if (p.fxLayer && (meshKinds().length || handKinds().length || objectKinds().length)) {
     const c = imageDataToCanvas(imageData);
     c.getContext('2d').drawImage(imageDataToCanvas(p.fxLayer), 0, 0, c.width, c.height);
     return c.getContext('2d').getImageData(0, 0, c.width, c.height);
   }
+  imageData = withObjects(imageData, { save });
   if (!meshKinds().length) return imageData;
   if (!p.meshFaces) {
     if (meshT.state !== 'ready') { meshT.load(); return imageData; }   // re-rendered when ready
@@ -3684,6 +3729,29 @@ function withMesh(imageData, { save = false } = {}) {
   if (!p.meshFaces.length) return imageData;
   const c = imageDataToCanvas(imageData);
   faceFx.draw(c.getContext('2d'), p.meshFaces, { ...meshFxOpts(c), still: true, t: 1 });
+  return c.getContext('2d').getImageData(0, 0, c.width, c.height);
+}
+
+/** Wave O: Things effects on a still — objects found once per photo (in the worker), then drawn. */
+function withObjects(imageData, { save = false } = {}) {
+  const p = state.photo;
+  if (!objectKinds().length || !p) return imageData;
+  if (!p.objects) {
+    if (!objectsReady()) { ensureObjects(); return imageData; }
+    if (!p.objectsPending && !save && state.engineReady) {
+      p.objectsPending = true;
+      engine.detectObjects(p.preview, { timeoutMs: 15000 }).then((found) => {
+        p.objectsPending = false;
+        if (state.photo !== p) return;
+        p.objects = (found || []).map(objectDetection);
+        filtersChanged();
+      }, () => { p.objectsPending = false; p.objects = []; });
+    }
+    return imageData;
+  }
+  if (!p.objects.length) return imageData;
+  const c = imageDataToCanvas(imageData);
+  objectFx.draw(c.getContext('2d'), p.objects, { ...objectFxOpts(c), still: true, t: 1 });
   return c.getContext('2d').getImageData(0, 0, c.width, c.height);
 }
 
@@ -3789,6 +3857,7 @@ const EXTRAS = [
 const PAGES = [
   { id: 'cute', label: 'Cute', hint: 'Stickers that follow your face. Turn on as many as you like.' },
   { id: 'powers', label: 'Powers', hint: 'Hold your hands up to the camera. Point to draw, pinch for stars, open your hand for orbs and bubbles.' },
+  { id: 'things', label: 'Things', hint: 'Show the camera a cup, a pet, a phone or a snack. Found on this device; nothing is sent.' },
   { id: 'glow', label: 'Glow', hint: 'Glowing effects that react when you open your mouth or blink.' },
   { id: 'looks', label: 'Y2K & Retro', hint: 'Photo looks. Tap to add or remove; up to 3 at once.' },
   { id: 'sketch', label: 'Sketch', hint: 'Drawing styles. Tap to add or remove; up to 3 at once.' },
@@ -3797,18 +3866,21 @@ const PAGES = [
 /** Which tracker the open Effects page needs for its previews. */
 function effectsWants(kind) {
   if (!fx || !fx.dialog || !fx.dialog.open) return false;
-  return kind === 'mesh' ? fx.page === 'cute' || fx.page === 'glow' : kind === 'hands' ? fx.page === 'powers' : false;
+  return kind === 'mesh' ? fx.page === 'cute' || fx.page === 'glow' : kind === 'hands' ? fx.page === 'powers'
+    : kind === 'objects' ? fx.page === 'things' : false;
 }
 function tileDefs(page) {
   if (page === 'cute') return MESH_CUTE.map((k) => ({ type: 'mesh', id: k, label: MESH_LABELS[k], hint: MESH_HINTS[k] }));
   if (page === 'glow') return MESH_GLOW.map((k) => ({ type: 'mesh', id: k, label: MESH_LABELS[k], hint: MESH_HINTS[k] }));
   if (page === 'powers') return HAND_KINDS.map((k) => ({ type: 'hand', id: k, label: HAND_LABELS[k], hint: HAND_HINTS[k] }));
+  if (page === 'things') return OBJECT_KINDS.map((k) => ({ type: 'thing', id: k, label: OBJECT_LABELS[k], hint: OBJECT_HINTS[k] }));
   if (page === 'extras') return EXTRAS.map((x) => ({ type: 'extra', ...x }));
   return FILTER_PAGES[page].map((id) => ({ type: 'style', id, label: id === 'none' ? 'Normal' : getStyle(id).label, hint: getStyle(id).hint }));
 }
 function tileOn(t) {
   if (t.type === 'mesh') return meshKinds().includes(t.id);
   if (t.type === 'hand') return handKinds().includes(t.id);
+  if (t.type === 'thing') return objectKinds().includes(t.id);
   if (t.type === 'style') return t.id === 'none' ? isNoFilter() : bgStack().some((l) => l.style === t.id);
   const lab = state.lab;
   return t.id === 'blurbg' ? !!(lab.greenscreen.on && lab.greenscreen.key === 'person' && lab.greenscreen.bg === 'blur')
@@ -3818,7 +3890,7 @@ function tileOn(t) {
 }
 function activeCount() {
   const lab = state.lab;
-  return (isNoFilter() ? 0 : bgStack().length) + meshKinds().length + handKinds().length
+  return (isNoFilter() ? 0 : bgStack().length) + meshKinds().length + handKinds().length + objectKinds().length
     + (lab.greenscreen.on ? 1 : 0) + (lab.trails.on ? 1 : 0) + (lab.grain.living ? 1 : 0) + (state.fast.on ? 1 : 0);
 }
 
@@ -3862,12 +3934,14 @@ function showEffectsPage(id, { focusTab = false } = {}) {
     t.el = b; t.view = view;
     if (t.type === 'mesh') t.fx = new FaceFx();
     if (t.type === 'hand') t.fx = new HandFx();
+    if (t.type === 'thing') t.fx = new ObjectFx();
     return t;
   });
   fx.grid.replaceChildren(...fx.tiles.map((t) => t.el));
   fx.snapAt = 0;
   if (id === 'cute' || id === 'glow') meshT.load();
   if (id === 'powers') handT.load();
+  if (id === 'things') ensureObjects();
   renderEffects();
   fx.hintBase = page.hint;
 }
@@ -3883,6 +3957,11 @@ function renderEffects() {
   let note = page.hint;
   if (tracker && tracker.state === 'loading') note = fx.page === 'powers' ? 'Loading hand tracking (about 13 MB, first time only)…' : 'Loading face tracking (about 10 MB, first time only)…';
   if (tracker && tracker.state === 'error') note = fx.page === 'powers' ? "Hand tracking couldn't start on this device." : "Face tracking couldn't start on this device.";
+  if (fx.page === 'things') {
+    const m = models.status('nanodet');
+    if (m.state === 'loading') note = `Loading the object finder (about 3.8 MB, first time only)… ${m.total ? Math.round((100 * m.loaded) / m.total) : 0}%`;
+    else if (m.state === 'failed') note = "The object finder couldn't load. Check your connection and open Things again.";
+  }
   if (fx.hint.textContent !== note) fx.hint.textContent = note;
 }
 function afterEffectChange(what) {
@@ -3927,6 +4006,17 @@ function toggleTile(t) {
     afterEffectChange(t.type === 'mesh' ? 'mesh' : 'hands');
     return;
   }
+  if (t.type === 'thing') {
+    const b = state.lab.objects;
+    const set = new Set(b.kinds || []);
+    if (on) set.add(t.id); else set.delete(t.id);
+    b.kinds = [...set];
+    b.on = b.kinds.length > 0;
+    if (on) ensureObjects();
+    announce(`${t.label} ${on ? 'on' : 'off'}.`);
+    afterEffectChange('objects');
+    return;
+  }
   const lab = state.lab, g = lab.greenscreen;
   if (t.id === 'blurbg' || t.id === 'greenscreen') {
     if (on) {
@@ -3953,6 +4043,7 @@ function clearAllEffects() {
   state.shownGroup = 'original';
   const lab = state.lab;
   lab.mesh.kinds = []; lab.mesh.on = false; lab.hands.kinds = []; lab.hands.on = false;
+  lab.objects.kinds = []; lab.objects.on = false; objectFx.reset();
   lab.greenscreen.on = false; lab.trails.on = false; lab.grain.living = false; lab.overlays.on = false;
   lab.split.on = false; onSplitChanged();
   lab.view = 'final';
@@ -3972,7 +4063,7 @@ function effectsLoop() {
   const v = el.liveVideo;
   if (!v.videoWidth) return;
   const mirror = L.facing === 'user';
-  const faces = liveMeshFaces(), hands = liveHands();
+  const faces = liveMeshFaces(), hands = liveHands(), things = liveObjects();
   for (const t of fx.tiles) {
     if (t.type === 'extra' || !t.view.getContext) continue;
     const c = t.view, ctx = c.getContext('2d');
@@ -3989,7 +4080,9 @@ function effectsLoop() {
       ctx.drawImage(v, ox, oy, dw, dh);
       ctx.translate(ox, oy);
       const opts = { kinds: [t.id], strength: 1, w: dw, h: dh };
-      if (t.type === 'mesh') t.fx.draw(ctx, faces, opts); else t.fx.draw(ctx, hands, opts);
+      if (t.type === 'mesh') t.fx.draw(ctx, faces, opts);
+      else if (t.type === 'thing') t.fx.draw(ctx, things, opts);
+      else t.fx.draw(ctx, hands, opts);
     }
     ctx.restore();
   }
@@ -4057,13 +4150,15 @@ fx.more.addEventListener('click', () => {
 });
 setLiveAdvanced(L.advanced, { save: false });
 
-if (DEBUG) Object.assign(globalThis.__sketchStudio, { meshT, handT, fastGpu, liveMeshFaces, faceFx, handFx });   // Waves M–N test hooks
+if (DEBUG) Object.assign(globalThis.__sketchStudio, { meshT, handT, fastGpu, liveMeshFaces, faceFx, handFx, objectFx, liveObjects, models });   // Waves M–N test hooks
 
 const meshApi = {
   tracking: () => ({ on: meshOn(), state: meshT.state, error: meshT.error }),
   setTracking,
   hands: () => ({ state: handT.state, error: handT.error }),
   loadHands: () => handT.load(),
+  objects: () => models.status('nanodet'),
+  loadObjects: () => ensureObjects(),
   context: () => ({ live: L.open }),
   announce,
 };
@@ -4089,6 +4184,7 @@ labPanel = createLabPanel({
   onChange: (lab, what) => {
     if (what === 'mesh' && lab.mesh.on) meshT.load();
     if (what === 'hands' && lab.hands.on) handT.load();
+    if (what === 'objects' && lab.objects.on) ensureObjects();
     if (typeof renderEffects === 'function') renderEffects();
     if (what === 'split') onSplitChanged();
     if (what === 'split' || what === 'overlays') { state.hints = { noPerson: false, noFace: false }; renderBadges(); }
@@ -4113,6 +4209,7 @@ function freshStart() {
   const lab = state.lab;
   lab.split.on = false; lab.trails.on = false; lab.overlays.on = false; lab.grain.living = false;
   lab.greenscreen.on = false; lab.mesh.on = false; lab.mesh.kinds = []; lab.hands.on = false; lab.hands.kinds = [];
+  lab.objects.on = false; lab.objects.kinds = [];
   lab.view = 'final';
   state.fast.on = false;
   onSplitChanged();

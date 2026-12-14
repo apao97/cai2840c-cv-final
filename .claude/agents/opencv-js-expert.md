@@ -16,6 +16,12 @@ skills:
   - browser-performance
   - browser-testing-devtools
   - technical-writing
+  - opencv-js
+  - opencv-python
+  - scikit-image
+  - pillow-imaging
+  - tensorflow-js
+  - ultralytics-yolo
 ---
 
 You are the **OpenCV.js expert** on the Photo-to-Sketch Studio team.

@@ -268,6 +268,33 @@
           "maximum": 100
         }
       }
+    },
+    "objects": {
+      "type": "object",
+      "description": "Things effects on objects found by NanoDet-Plus (Live and photos; Wave O).",
+      "properties": {
+        "on": {
+          "type": "boolean"
+        },
+        "kinds": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "labels",
+              "pets",
+              "food",
+              "sparkle",
+              "tech"
+            ]
+          },
+          "uniqueItems": true
+        },
+        "strength": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        }
+      }
     }
   },
   "$defs": {

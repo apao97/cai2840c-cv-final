@@ -190,6 +190,7 @@ export class SketchEngine extends EventTarget {
           else if (job.kind === 'renderScene') job.resolve({ imageData: msg.imageData, extras: msg.extras || null });
           else if (job.kind === 'detectFaces') job.resolve(Array.isArray(msg.faces) ? msg.faces : null);
           else if (job.kind === 'personMask') job.resolve(msg.mask ? { mask: msg.mask, size: msg.size } : null);
+          else if (job.kind === 'detectObjects') job.resolve(Array.isArray(msg.objects) ? msg.objects : null);
           else job.resolve(msg.imageData);
           this._pump();
         } else if (msg.fatal) {
@@ -339,6 +340,16 @@ export class SketchEngine extends EventTarget {
     return this._enqueue({ kind: 'personMask', live: false, imageData: copyImage(imageData, true), timeoutMs, supersede: false });
   }
 
+  /**
+   * Wave O: objects (NanoDet-Plus, 80 COCO classes) → [{cls, label, score, x, y, w, h}] normalized,
+   * or null when the object finder isn't loaded. Nothing is kept by the worker.
+   */
+  detectObjects(imageData, opts = {}) {
+    if (this.state === 'failed') return Promise.reject(namedError('EngineLoadError', MESSAGES.unavailable));
+    const timeoutMs = opts.timeoutMs != null ? opts.timeoutMs : 8000;
+    return this._enqueue({ kind: 'detectObjects', live: false, imageData: copyImage(imageData, true), timeoutMs, supersede: false });
+  }
+
   detectFaces(imageData, opts = {}) {
     if (this.state === 'failed') return Promise.reject(namedError('EngineLoadError', MESSAGES.unavailable));
     const timeoutMs = opts.timeoutMs != null ? opts.timeoutMs : LIVE_TIMEOUT_MS;
@@ -462,7 +473,7 @@ export class SketchEngine extends EventTarget {
     const job = this._queue.shift();
     this._current = job;
     job.timer = setTimeout(() => this._onTimeout(job), job.timeoutMs);
-    const msg = job.kind === 'detectFaces' || job.kind === 'personMask'
+    const msg = job.kind === 'detectFaces' || job.kind === 'personMask' || job.kind === 'detectObjects'
       ? { type: job.kind, id: job.id, imageData: job.imageData }
       : job.kind === 'renderScene'
       ? { type: 'renderScene', id: job.id, scene: job.scene, imageData: job.imageData, live: job.live,

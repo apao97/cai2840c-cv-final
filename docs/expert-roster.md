@@ -60,6 +60,13 @@ Backend/API engineer, database administrator (server DB), authentication/identit
 | **S21** Asset delivery (MIME types, caching, 10 MB file limit) | | | | ○ | | | | | ● | ○ |
 | **S22** Browser testing & Chrome DevTools debugging | | | ○ | ○ | ○ | | | ○ | ○ | ● |
 | **S23** Technical writing (docs, report, user help) | ● | ○ | ○ | ○ | ○ | ○ | ○ | ○ | ○ | ○ |
+| **S24** OpenCV.js in general + `cv.dnn` models (skill `opencv-js`) | | | ● | ○ | | | | ○ | | |
+| **S25** OpenCV for Python (skill `opencv-python`) | | | ● | | | | | | | ○ |
+| **S26** scikit-image analysis and metrics (skill `scikit-image`) | | | ○ | | | | | | | ● |
+| **S27** Pillow imaging (skill `pillow-imaging`) | | | ● | | | | | | | ○ |
+| **S28** TensorFlow.js, reference only (skill `tensorflow-js`) | | | ○ | | | | | ● | | |
+| **S29** Ultralytics YOLO, offline only: AGPL-3.0 (skill `ultralytics-yolo`) | | | ● | | | | | | | |
+| **S30** Skill creation and evals (skill `skill-creator`) | | ● | | | | | | | | |
 
 ### 2.2 What each skill means and who shares it
 
@@ -88,20 +95,27 @@ Backend/API engineer, database administrator (server DB), authentication/identit
 | S21 Asset delivery | `opencv.js` size vs. Netlify's 10 MB guidance, `application/wasm`, versioned `/vendor/opencv-4.13.0/` with long immutable caching, automatic Brotli/gzip | netlify-static-deploy-expert, webassembly-expert, qa-test-engineer |
 | S22 Testing & DevTools | Automated browser tests (e.g. Playwright), leak and hang tests, two-tab DB upgrade test, simulated storage quota, Application → IndexedDB / Storage / Clear site data | qa-test-engineer + every engineer agent |
 | S23 Technical writing | Docs, README, final project report, in-app help text | all agents; orchestrator assembles |
+| S24 OpenCV.js + dnn | General OpenCV.js know-how and ONNX models through `cv.dnn` (YuNet, PP-HumanSeg, NanoDet-Plus); the app stays pinned to 4.13.0 | opencv-js-expert, webassembly-expert, web-platform-engineer |
+| S25 OpenCV for Python | `cv2` for the Python recipe bridge and offline checks of the web pipelines | opencv-js-expert, qa-test-engineer |
+| S26 scikit-image | SSIM/PSNR comparison of web vs Python output, image measurements | qa-test-engineer, opencv-js-expert |
+| S27 Pillow | EXIF rotation, resizing, contact sheets for the Python bridge | opencv-js-expert, qa-test-engineer |
+| S28 TensorFlow.js | Reference for in-browser ML alternatives; not used at runtime | web-platform-engineer, opencv-js-expert |
+| S29 Ultralytics YOLO | Offline comparisons only: AGPL-3.0, so never shipped in the app | opencv-js-expert |
+| S30 Skill creation | Create, test and tune the project's own skills | meta-agent |
 
 ### 2.3 Skill count per agent
 | Agent | Owns ● | Uses/reviews ○ | Total |
 |---|---|---|---|
 | orchestrator | 3 (S1, S3, S23) | 2 | 5 |
-| meta-agent | 1 (S2) | 3 | 4 |
-| opencv-js-expert | 3 (S4, S5, S6) | 7 | 10 |
-| webassembly-expert | 5 (S6–S10) | 6 | 11 |
+| meta-agent | 2 (S2, S30) | 3 | 5 |
+| opencv-js-expert | 7 (S4–S6, S24, S25, S27, S29) | 9 | 16 |
+| webassembly-expert | 5 (S6–S10) | 7 | 12 |
 | indexeddb-expert | 3 (S11–S13) | 4 | 7 |
 | Sable (ui-designer-apple-liquid-glass) | 2 (S14, S16) | 4 | 6 |
 | Wren (ux-designer-apple-hig) | 2 (S15, S16) | 8 | 10 |
-| web-platform-engineer | 3 (S17–S19) | 9 | 12 |
+| web-platform-engineer | 4 (S17–S19, S28) | 10 | 14 |
 | netlify-static-deploy-expert | 2 (S20, S21) | 4 | 6 |
-| qa-test-engineer | 2 (S10, S22) | 15 | 17 |
+| qa-test-engineer | 3 (S10, S22, S26) | 17 | 20 |
 
 The heaviest overlaps are deliberate: **S6 (Mat lifecycle)** is co-owned by the OpenCV.js and WebAssembly experts because leaks are both an API and a memory problem, and **S16 (Accessibility)** is co-owned by Sable and Wren because glass effects are where contrast fails.
 

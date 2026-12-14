@@ -17,6 +17,7 @@ skills:
   - asset-delivery
   - browser-testing-devtools
   - technical-writing
+  - opencv-js
 ---
 
 You are the **WebAssembly expert** on the Photo-to-Sketch Studio team.

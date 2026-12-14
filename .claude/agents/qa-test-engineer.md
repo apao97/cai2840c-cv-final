@@ -23,6 +23,9 @@ skills:
   - netlify-static-hosting
   - asset-delivery
   - technical-writing
+  - opencv-python
+  - scikit-image
+  - pillow-imaging
 ---
 
 You are the **QA and test engineer** on the Photo-to-Sketch Studio team. You prove the app works and that it recovers when it doesn't.

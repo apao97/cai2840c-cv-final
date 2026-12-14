@@ -10,6 +10,7 @@
 //     grain:    {living}                               Living grain (H1)
 //     mesh:     {on, kinds[], strength}                Face effects + cute stickers (Waves M–N; drawn on the page)
 //     hands:    {on, kinds[], strength}                Hand powers (Wave N; drawn on the page, Live)
+//     objects:  {on, kinds[], strength}                Things effects on found objects (Wave O; page-drawn)
 //     view:     'final' | 'edges' | 'luma' }           X-ray (H1; never saved, recorded or shared)
 // Missing blocks = off, so every older saved item / stack is a valid Scene.
 //
@@ -20,6 +21,7 @@
 import { getStyle, STYLES } from './style-catalog.js';
 import { MESH_KINDS as FACE_KINDS } from './mesh-fx.js';
 import { HAND_KINDS as POWER_KINDS } from './hand-fx.js';
+import { OBJECT_KINDS as THING_KINDS } from './object-fx.js';
 
 export const APP = 'lenslab';
 export const SCENE_VERSION = 1;
@@ -34,6 +36,7 @@ export const GS_KEYS = Object.freeze(['chroma', 'person']);
 /** Wave M: face mesh effects (src/mesh-fx.js). */
 export const MESH_KINDS = FACE_KINDS;
 export const HAND_KINDS = POWER_KINDS;
+export const OBJECT_KINDS = THING_KINDS;
 export const GS_BGS = Object.freeze(['blur', 'color', 'image', 'video']);
 /** Wave J: what Person & background does to the background (src/fx/segment.js). */
 export const BG_TREATMENTS = Object.freeze(['none', 'dim', 'mono', 'scan']);
@@ -49,6 +52,7 @@ export const FEATURE_DEFAULTS = Object.freeze({
   grain: Object.freeze({ living: false }),
   mesh: Object.freeze({ on: false, kinds: Object.freeze([]), strength: 85 }),
   hands: Object.freeze({ on: false, kinds: Object.freeze([]), strength: 90 }),
+  objects: Object.freeze({ on: false, kinds: Object.freeze([]), strength: 90 }),
   greenscreen: Object.freeze({ on: false, key: 'chroma', color: '#00b140', tolerance: 40, softness: 30, spill: 50,
     wrap: 40, bg: 'color', bgColor: '#2b6cff', filterBg: true }),
 });
@@ -69,6 +73,7 @@ export function defaultLab() {
     grain: { living: false },
     mesh: { on: false, kinds: [], strength: 85 },
     hands: { on: false, kinds: [], strength: 90 },
+    objects: { on: false, kinds: [], strength: 90 },
     greenscreen: { ...FEATURE_DEFAULTS.greenscreen },
     view: 'final',
   };
@@ -170,6 +175,12 @@ function cleanLab(scene) {
     lab.hands.on = s.hands.on === true && lab.hands.kinds.length > 0;
     lab.hands.strength = clamp100(s.hands.strength, FEATURE_DEFAULTS.hands.strength);
   }
+  if (isObj(s.objects)) {
+    const ks = Array.isArray(s.objects.kinds) ? s.objects.kinds : [];
+    lab.objects.kinds = [...new Set(ks.filter((k) => OBJECT_KINDS.includes(k)))];
+    lab.objects.on = s.objects.on === true && lab.objects.kinds.length > 0;
+    lab.objects.strength = clamp100(s.objects.strength, FEATURE_DEFAULTS.objects.strength);
+  }
   if (isObj(s.greenscreen)) {
     const g = s.greenscreen, d = FEATURE_DEFAULTS.greenscreen;
     const hex = (v, def) => (typeof v === 'string' && /^#[0-9a-fA-F]{6}$/.test(v) ? v.toLowerCase() : def);
@@ -195,7 +206,7 @@ export function countEffects(lab) {
   return (lab.split && lab.split.on ? 1 : 0) + (lab.trails && lab.trails.on ? 1 : 0)
     + (lab.overlays && lab.overlays.on ? 1 : 0) + (lab.grain && lab.grain.living ? 1 : 0)
     + (lab.view && lab.view !== 'final' ? 1 : 0) + (lab.greenscreen && lab.greenscreen.on ? 1 : 0)
-    + (lab.mesh && lab.mesh.on ? 1 : 0) + (lab.hands && lab.hands.on ? 1 : 0);
+    + (lab.mesh && lab.mesh.on ? 1 : 0) + (lab.hands && lab.hands.on ? 1 : 0) + (lab.objects && lab.objects.on ? 1 : 0);
 }
 
 /** True when the scene only needs the plain stack (every feature off, view final). */
@@ -262,6 +273,7 @@ export function buildScene(look, { stamp = '' } = {}) {
     grain: { living: !!lab.grain.living },
     mesh: { on: !!(lab.mesh && lab.mesh.on), kinds: [...((lab.mesh && lab.mesh.kinds) || [])], strength: lab.mesh ? lab.mesh.strength : 85 },
     hands: { on: !!(lab.hands && lab.hands.on), kinds: [...((lab.hands && lab.hands.kinds) || [])], strength: lab.hands ? lab.hands.strength : 90 },
+    objects: { on: !!(lab.objects && lab.objects.on), kinds: [...((lab.objects && lab.objects.kinds) || [])], strength: lab.objects ? lab.objects.strength : 90 },
     greenscreen: { ...FEATURE_DEFAULTS.greenscreen, ...(lab.greenscreen || {}) },
     view: VIEWS.includes(lab.view) ? lab.view : 'final',
   };

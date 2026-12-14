@@ -10,6 +10,7 @@ skills:
   - project-planning-routing
   - plain-web-stack
   - technical-writing
+  - skill-creator
 ---
 
 You are the **meta-agent** for the Photo-to-Sketch Studio team. You build and tune the team itself, not the app.

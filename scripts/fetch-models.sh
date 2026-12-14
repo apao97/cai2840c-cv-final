@@ -3,7 +3,7 @@
 # (owner: netlify-static-deploy-expert). Also usable locally: `sh scripts/fetch-models.sh`.
 # Contract: docs/handoffs/H-contract.md §2a.
 #
-# Downloads two pinned models from opencv_zoo into vendor/models/, checks each file's
+# Downloads three pinned models from opencv_zoo (YuNet, PP-HumanSeg; NanoDet-Plus since Wave O) into vendor/models/, checks each file's
 # exact size and SHA-256 (hard-coded below, measured 2026-12-12), and FAILS the build on
 # any mismatch. Also writes vendor/LICENSES-models.txt with both upstream licence texts.
 # The licence file sits OUTSIDE vendor/models/ on purpose: the /vendor/models/* rule in
@@ -29,6 +29,12 @@ SEG_NAME="human_segmentation_pphumanseg_2023mar.onnx"
 SEG_DIR="human_segmentation_pphumanseg"
 SEG_BYTES=6163938
 SEG_SHA="552d8a984054e59b5d773d24b9b12022b22046ceb2bbc4c9aaeaceb36a9ddf24"
+
+# Wave O: NanoDet-Plus object detector (80 COCO classes), Apache-2.0, measured 2026-12-14
+DET_NAME="object_detection_nanodet_2022nov.onnx"
+DET_DIR="object_detection_nanodet"
+DET_BYTES=3800954
+DET_SHA="4b82da9944b88577175ee23a459dce2e26e6e4be573def65b1055dc2d9720186"
 
 log() { echo "[fetch-models] $*"; }
 die() { echo "[fetch-models] ERROR: $*" >&2; exit 1; }
@@ -103,6 +109,7 @@ mkdir -p "$DEST_DIR"
 
 fetch_model "$YUNET_NAME" "$YUNET_DIR" "$YUNET_BYTES" "$YUNET_SHA"
 fetch_model "$SEG_NAME"   "$SEG_DIR"   "$SEG_BYTES"   "$SEG_SHA"
+fetch_model "$DET_NAME"   "$DET_DIR"   "$DET_BYTES"   "$DET_SHA"
 
 rm -f "${LICENSES}.part"
 {
@@ -113,12 +120,15 @@ rm -f "${LICENSES}.part"
   echo "    from ${ZOO_MEDIA}/${YUNET_DIR}/${YUNET_NAME}"
   echo "  ${SEG_NAME}  ${SEG_BYTES} bytes  sha256 ${SEG_SHA}  Apache-2.0"
   echo "    from ${ZOO_MEDIA}/${SEG_DIR}/${SEG_NAME}"
+  echo "  ${DET_NAME}  ${DET_BYTES} bytes  sha256 ${DET_SHA}  Apache-2.0"
+  echo "    from ${ZOO_MEDIA}/${DET_DIR}/${DET_NAME}"
   echo
 } > "${LICENSES}.part"
 fetch_license "$YUNET_DIR" "YuNet face detector (${YUNET_NAME}) — MIT License"
 fetch_license "$SEG_DIR"   "PP-HumanSeg human segmentation (${SEG_NAME}) — Apache License 2.0"
+fetch_license "$DET_DIR"   "NanoDet-Plus object detector (${DET_NAME}) — Apache License 2.0"
 mv "${LICENSES}.part" "$LICENSES"
 log "wrote $LICENSES ($(size_of "$LICENSES") bytes)"
 
-log "vendor/models total: $(cat "${DEST_DIR}/${YUNET_NAME}" "${DEST_DIR}/${SEG_NAME}" | wc -c | tr -d ' ') bytes of models"
+log "vendor/models total: $(cat "${DEST_DIR}/${YUNET_NAME}" "${DEST_DIR}/${SEG_NAME}" "${DEST_DIR}/${DET_NAME}" | wc -c | tr -d ' ') bytes of models"
 log "done"

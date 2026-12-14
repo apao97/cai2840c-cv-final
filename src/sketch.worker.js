@@ -45,6 +45,7 @@ var FX_SCRIPTS = [
   '/src/fx/overlays.js',   // J procedural face overlays + motion particles
   '/src/fx/face.js',       // H2 face sparkle
   '/src/fx/palette.js',    // H3 palette
+  '/src/fx/objects.js',    // O NanoDet-Plus objects (Things effects)
   '/src/fx/scene.js',      // H1 self.renderScene pipeline (last: it may look up the others)
 ];
 var fxLoaded = [];                            // URLs that loaded
@@ -375,10 +376,28 @@ function handlePersonMask(msg) {
   }
 }
 
+// Wave O: objects for the Things effects. {type:'detectObjects', id, imageData}
+// → {type:'result', id, objects:[{cls,label,score,x,y,w,h}] (normalized) | null, ms}. Nothing is kept.
+function handleDetectObjects(msg) {
+  if (!cvReady) {
+    self.postMessage({ type: 'error', id: msg.id, message: 'The image engine is still loading.' });
+    return;
+  }
+  var t0 = Date.now();
+  try {
+    var ob = self.FX && self.FX.objects;
+    var objects = ob && typeof ob.detect === 'function' ? ob.detect(cvApi, msg.imageData) : null;
+    self.postMessage({ type: 'result', id: msg.id, objects: objects, ms: Date.now() - t0 });
+  } catch (err) {
+    self.postMessage({ type: 'error', id: msg.id, message: 'Object finding failed: ' + String(err && err.message ? err.message : err) });
+  }
+}
+
 // Non-render messages: resetSession, loadModel, cancelModel. Unknown types are ignored.
 function handleControl(msg) {
   if (msg.type === 'detectFaces') { handleDetectFaces(msg); return; }
   if (msg.type === 'personMask') { handlePersonMask(msg); return; }
+  if (msg.type === 'detectObjects') { handleDetectObjects(msg); return; }
   if (msg.type === 'resetSession') { resetSession(String(msg.sessionId)); return; }
   if (msg.type === 'cancelModel') { if (self.FX.models) self.FX.models.cancel(msg.model); return; }
   if (msg.type === 'loadModel') {

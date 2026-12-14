@@ -4,7 +4,7 @@ A camera-and-photo lab that runs **entirely in your browser**. Upload a photo or
 
 **What it does**
 - **19 styles in four groups**, each with two sliders and a Strength: Sketch (Pencil, Ink, Charcoal), Y2K (Digicam, Flash, Webcam, Glow, Glitch, Cross-process), Retro (Polaroid, Sepia, VHS, 8-bit, Comic dots, Noir) and Draft (Blueprint, Linework, Crosshatch, Stipple).
-- **Camera-first, like Photo Booth:** press Start Camera and you're live with no filter. Tap **Effects** for a grid of live previews: cute face stickers (bunny ears, heart eyes, flower crown, bubble gum…), hand **Powers** (energy orbs, lightning, drawing in the air, fire, pinch stars…), glow effects, Y2K & retro looks and sketches. Turn on as many as you like; **Controls** shows every slider and the Lab.
+- **Camera-first, like Photo Booth:** press Start Camera and you're live with no filter. Tap **Effects** for a grid of live previews: cute face stickers (bunny ears, heart eyes, flower crown, bubble gum…), hand **Powers** (energy orbs, lightning, drawing in the air, fire, pinch stars…), **Things** (show the camera a cup, a pet, a snack or a phone and it gets a name tag, a crown, hearts or a neon glow), glow effects, Y2K & retro looks and sketches. Turn on as many as you like; **Controls** shows every slider and the Lab.
 - **Quick effects:** No filter (your real picture), Fast mode, Green screen and Face effects are one tap away above the filters.
 - **Live camera** with stacks of up to 3 filters, photo capture and video recording. It asks for a Full HD camera at 30 fps (falling back to 720p or less), and sizes the live picture for your screen's pixel density and your device's speed, so it stays sharp without dropping frames.
 - **Lab effects:**
@@ -50,6 +50,7 @@ Save ─► toBlob / MediaRecorder ─► db.js: one IndexedDB transaction ─�
 | `output.html`, `src/output.js` | Output Window for OBS Studio's Virtual Camera (Zoom, Discord) |
 | `src/face-track.js`, `src/mesh-fx.js`, `src/ui/lab-mesh.js` | Face tracking (One Euro smoothing, MediaPipe Face Mesh), face effects and cute stickers |
 | `src/hand-track.js`, `src/hand-fx.js` | Hand tracking (MediaPipe Hands, gestures) and hand powers |
+| `src/fx/objects.js`, `src/object-fx.js` | Things: NanoDet-Plus object finding in the worker (decode + NMS) and the object effects |
 | `src/live-quality.js` | Camera resolution steps, shown-size and frame-rate rules for Live picture size |
 | `src/gpu/gl-filters.js`, `src/ui/lab-fast.js` | Fast mode: WebGL 2 renderer and shaders, mask placement, Lab rows |
 | `assets/masks/heart-shades.png` | Default face mask (original art, made for this project) |
@@ -57,12 +58,12 @@ Save ─► toBlob / MediaRecorder ─► db.js: one IndexedDB transaction ─�
 | `src/image-input.js`, `src/camera.js`, `src/zip.js` | Decode and downscale photos, webcam capture, `.zip` export |
 | `src/engine.js`, `src/sketch.worker.js` | Loads OpenCV in a classic worker; render queue, sessions, models, watchdog, restart |
 | `src/styles.js` | The 19 style pipelines and filter stacks (every `cv.Mat` deleted in `finally`) |
-| `src/fx/*.js` | Scene pipeline: `segment` (PP-HumanSeg, background treatment), `temporal` (motion trails, Farneback flow), `face` (YuNet), `overlays` (procedural face overlays and motion particles), `views` (X-ray), `palette` (k-means), `models` (ONNX loader) |
+| `src/fx/*.js` | Scene pipeline: `segment` (PP-HumanSeg, background treatment), `temporal` (motion trails, Farneback flow), `face` (YuNet), `overlays` (procedural face overlays and motion particles), `views` (X-ray), `palette` (k-means), `objects` (NanoDet-Plus), `models` (ONNX loader) |
 | `src/db.js` | IndexedDB schema v1: save/list/delete, recipes, quota, export, reset |
 | `src/styles.css` | Liquid-Glass-style design tokens and components (light and dark) |
-| `netlify.toml`, `_headers`, `scripts/fetch-opencv.sh`, `scripts/fetch-models.sh` | Netlify build (OpenCV.js and the two ONNX models, SHA-256 checked) and headers |
+| `netlify.toml`, `_headers`, `scripts/fetch-opencv.sh`, `scripts/fetch-models.sh` | Netlify build (OpenCV.js and the three ONNX models, SHA-256 checked) and headers |
 | `recipes/` | Recipe JSON Schema (2020-12) and example recipes |
-| `python/` | `lenslab_recipe.py`: apply a recipe with cv2 (8 styles) |
+| `python/` | `lenslab_recipe.py`: apply a recipe with cv2 (8 styles); `lenslab_batch.py`: batch a folder with Pillow, contact sheet, Things with cv2.dnn, SSIM/PSNR compare with scikit-image |
 | `tests/` | Unit, contract and Playwright end-to-end tests |
 
 ## Run it locally
@@ -139,7 +140,7 @@ Open DevTools with **F12**, **Ctrl+Shift+I** (Windows/Linux) or **Cmd+Option+I**
 More detail: [`docs/05-troubleshooting-hangs.md`](docs/05-troubleshooting-hangs.md). Sources: [Chrome DevTools: IndexedDB](https://developer.chrome.com/docs/devtools/storage/indexeddb), [Application panel](https://developer.chrome.com/docs/devtools/application).
 
 ## Privacy
-Images and videos are processed and stored only in your browser (IndexedDB on this device). The site makes no requests to other origins: OpenCV.js and the face and person models are served from the site itself, and faces are found on the device with nothing saved. A recipe link carries only filter settings, never a photo. Browsers may clear stored data under storage pressure, and Safari may clear it after 7 days without a visit, so use **Export Gallery** to keep copies.
+Images and videos are processed and stored only in your browser (IndexedDB on this device). The site makes no requests to other origins: OpenCV.js and the face, person and object models are served from the site itself, and faces and objects are found on the device with nothing saved. A recipe link carries only filter settings, never a photo. Browsers may clear stored data under storage pressure, and Safari may clear it after 7 days without a visit, so use **Export Gallery** to keep copies.
 
 ## Credits and licences
 - **OpenCV / OpenCV.js 4.13.0**: Apache License 2.0. <https://opencv.org>
@@ -147,7 +148,8 @@ Images and videos are processed and stored only in your browser (IndexedDB on th
 - **PP-HumanSeg** person segmentation (`human_segmentation_pphumanseg_2023mar.onnx`, OpenCV Zoo, from PaddleSeg): Apache License 2.0.
 - **MediaPipe Face Mesh** (npm `@mediapipe/face_mesh` 0.4.1633559619, Google): Apache License 2.0. Loaded from this site only when Detailed face tracking is turned on; pinned by SHA-512 in `scripts/fetch-mediapipe.sh`. The face mesh effects drawn on top are this project's own.
 - **MediaPipe Hands** (npm `@mediapipe/hands` 0.4.1675469240, Google): Apache License 2.0. Loaded from this site only when a hand power is used; pinned by SHA-512 in `scripts/fetch-mediapipe.sh`. The powers drawn on top are this project's own.
+- **NanoDet-Plus** object detector (`object_detection_nanodet_2022nov.onnx`, OpenCV Zoo): Apache License 2.0. 80 everyday objects (COCO classes); the Things effects drawn on top are this project's own.
 - **One Euro filter** (face smoothing): the algorithm from Casiez, Roussel & Vogel, CHI 2012; implemented from the paper.
 - **Test photo** `tests/fixtures/face-astronaut.jpg`: NASA portrait of Eileen Collins (public domain), as shipped in scikit-image's `data.astronaut()`.
 - **Fast mode** uses no third-party code: the shaders and the WebGL 2 renderer are this project's own, and WebGL 2 is a browser API. The Heart Shades mask is original art drawn for this project.
-- Both models come from [OpenCV Zoo](https://github.com/opencv/opencv_zoo), pinned by SHA-256. The deployed site serves their full licence texts at `/vendor/LICENSES-models.txt` (written by `scripts/fetch-models.sh`).
+- The three ONNX models come from [OpenCV Zoo](https://github.com/opencv/opencv_zoo), pinned by SHA-256. The deployed site serves their full licence texts at `/vendor/LICENSES-models.txt` (written by `scripts/fetch-models.sh`).

@@ -18,6 +18,8 @@ skills:
   - accessibility
   - browser-testing-devtools
   - technical-writing
+  - opencv-js
+  - tensorflow-js
 ---
 
 You are the **web platform engineer** on the Photo-to-Sketch Studio team. You turn the designs and the expert modules into a working page.

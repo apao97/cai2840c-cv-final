@@ -3,17 +3,18 @@
 Owner: qa-test-engineer. Date: 2026-12-05. Environment: cloud build sandbox (Linux, Node 22.23.5, Google Chrome stable preinstalled at `/usr/bin/google-chrome`).
 
 ## Summary
-Latest run: **Waves H2 → N**, 2026-12-14. Details are in [Waves H2–N](#waves-h2n--lab-live-quality-face-and-hand-tracking-2026-12-14). The Wave D, F, G and H1 sections below are kept as the record of those waves. Their tests still run and pass.
+Latest run: **Wave O**, 2026-12-14. Details are in [Wave O](#wave-o--things-object-effects-and-the-python-batch-bridge-2026-12-14) and [Waves H2–N](#waves-h2n--lab-live-quality-face-and-hand-tracking-2026-12-14). The Wave D, F, G and H1 sections below are kept as the record of those waves. Their tests still run and pass.
 
 | Suite | Where | Result |
 |---|---|---|
-| Unit + contract tests (`tests/unit/*.test.mjs`, node:test) | executed here | **221 / 221 pass** (H1: 170) |
-| End-to-end (`tests/e2e/*.spec.mjs`, Playwright 1.65.2) in system Chrome with the **OpenCV stub**, fake camera and microphone | executed here | **134 / 134 pass**. In the last full run, 133 passed and 1 failed: `wave-i` "a finder that fails to load…". That was a race in the test, not an app bug: `check()` saw the switch turn itself off after the instant aborted download. The test now uses `click()` and passed 4 / 4 repeats. |
+| Unit + contract tests (`tests/unit/*.test.mjs`, node:test) | executed here | **229 / 229 pass** (N: 221) |
+| End-to-end (`tests/e2e/*.spec.mjs`, Playwright 1.65.2) in system Chrome with the **OpenCV stub**, fake camera and microphone | executed here | **137 / 137 pass** in one full run (9.6 min), including the 3 new Wave O specs. |
 | Face Mesh on a real face photo (MediaPipe, real model) | executed here | pass: 1 face, 478 points, in the right place on `tests/fixtures/face-astronaut.jpg` (NASA, public domain) |
 | Hand tracking on a real hand | not executed here | **Not verified here.** There is no hand photo in the sandbox, so gestures are tested on synthetic hands. |
 | End-to-end with the **real OpenCV.js 4.13.0** | not executed here | **Not verified here** |
 | Firefox / WebKit projects, real cameras and microphones, iOS | not executed here | **Not verified here** |
-| Python bridge (`python/`, pytest) | executed here | 7 / 7 pass |
+| Python bridge (`python/`, unittest) | executed here | **13 / 13 pass** (7 recipe + 6 batch, including the real NanoDet model finding the cup) |
+| NanoDet-Plus object finder with real OpenCV.js (4.12, npm, under Node) | executed here | pass: `coffee.png` → cup 0.43 (+ vase 0.35), `cat.png` → cat 0.41; 440–690 ms per frame on this 2-core sandbox CPU |
 
 **Why real OpenCV wasn't run:** the sandbox proxy refused `https://docs.opencv.org/4.13.0/opencv.js` (HTTP 403). The Playwright browser download from `cdn.playwright.dev` was also refused (403). Per the task rules, I made no workaround for either. The preinstalled Google Chrome was used instead (`PW_CHANNEL=chrome`).
 
@@ -26,7 +27,7 @@ sh scripts/fetch-opencv.sh               # needs normal internet; puts opencv.js
 sh scripts/fetch-models.sh               # YuNet + PP-HumanSeg
 sh scripts/fetch-mediapipe.sh            # Face Mesh + Hands from the npm registry (SHA-512 checked); the face/hand e2e tests skip without it
 cd tests && npm install
-npm run test:unit                         # 221 node tests, no browser needed
+npm run test:unit                         # 229 node tests, no browser needed
 npx playwright install                    # browsers (or use PW_CHANNEL=chrome for system Chrome)
 npm run test:e2e                          # real OpenCV, chromium + firefox + webkit
 OPENCV_STUB=1 PW_CHANNEL=chrome npx playwright test --config playwright.config.mjs --project=chromium   # wiring only
@@ -430,3 +431,21 @@ PW_CHANNEL=chrome PW_PORT=8091 OPENCV_STUB=1 npx playwright test --project=chrom
 - Real OpenCV.js 4.13.0 filters, the PP-HumanSeg person cutout and YuNet. These model files can't be downloaded in the sandbox, and the stub stands in for them.
 - **Hand gestures on a real hand**, and how smooth face plus hand tracking runs on a phone's GPU. In the sandbox, Face Mesh takes ~140 ms a frame on the software GPU.
 - Real OBS → Zoom/Discord, the Install prompt timing, and iOS/Safari.
+
+## Wave O — Things (object effects) and the Python batch bridge (2026-12-14)
+Scope: seven skills joined the team; NanoDet-Plus object finding in the worker (`src/fx/objects.js`, `engine.detectObjects`); five Things effects (`src/object-fx.js`, scene `objects`) on a seventh Effects page and a Lab row; `python/lenslab_batch.py` (Pillow, cv2.dnn, scikit-image).
+
+### Results (executed)
+| Suite | Result |
+|---|---|
+| `unit/objects.test.mjs` (8, new) | decode of synthetic outputs (box from bins × stride), threshold and clipping, per-class NMS, 80 labels, model entry and SHA-256 pin; all 5 effects draw; people never decorated; kinds pick their objects; tracker ids and smoothing; Scene `objects` cleaned, counted, kept |
+| All unit tests | **229 / 229 pass** |
+| `e2e/wave-o.spec.mjs` (3, new) | Things page: 5 tiles, several at once, Effects count, model requested only from this site, Clear All; a failed download says so; Lab row switch and kinds |
+| All e2e (stub) | **137 / 137 pass** (`wave-n` now expects 7 tabs) |
+| Python | **13 / 13 pass**: EXIF orientation is applied (a sideways JPEG comes back upright), batch writes outputs, contact sheet and report; decode/NMS match the app; the real model finds the cup in `skimage.data.coffee()`; SSIM = 1 and PSNR = ∞ for identical images, lower for noisy ones of a different size |
+| Real model, OpenCV.js under Node | `readNetFromONNX` + `forward2(MatVector, names[])` works. `forward2` takes a **JS array** of names: a `StringVector` throws "Cannot convert undefined to unsigned int" (fixed before shipping). |
+| Visual check | Name tags, hearts and steam on the coffee cup and a crown with glints on the cat were screenshot-checked. The cat's tag moves under the pet when Pet glam is on, so it never covers the crown. |
+
+### Not verified here (Wave O)
+- Object finding with the real OpenCV.js **4.13.0** in a browser (the sandbox can't download it). It was checked with 4.12 under Node, and the same cv.dnn calls exist in 4.13.
+- Live frame rate with Things on, on real laptops and phones. The finder is limited to at most one request every 400 ms (250 ms in Fast mode), so the filters keep their share of the worker.

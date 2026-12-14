@@ -35,7 +35,7 @@ test('Effects grid: tabs, tap to add / remove filters (layers), Normal, stickers
   await goLive(page);
   await page.locator('#live-effects').click();
   await expect(page.locator('#effects-dialog')).toBeVisible();
-  await expect(page.locator('#effects-tabs [role="tab"]')).toHaveCount(6);
+  await expect(page.locator('#effects-tabs [role="tab"]')).toHaveCount(7);
   await expect(page.locator('#effects-tab-cute')).toHaveAttribute('aria-selected', 'true');
   await expect(page.locator('#effects-grid .fx-tile')).toHaveCount(14);
   // filters: Y2K & Retro

@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TensorFlow.js Object Detection Starter</title>
+<style>
+  :root { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; color: #1b1f24; }
+  body { margin: 0; padding: 24px; background: #f6f7f9; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  #status { font-size: 14px; margin-bottom: 16px; color: #555; }
+  #status.ready { color: #137333; } #status.error { color: #b3261e; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 16px; }
+  button, select, label.file { font: inherit; padding: 8px 12px; border-radius: 8px; border: 1px solid #c9ced6; background: #fff; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  input[type=file], [hidden] { display: none !important; }
+  .stage { position: relative; display: inline-block; max-width: 100%; background: #fff; border: 1px solid #e3e6ea; border-radius: 12px; padding: 12px; }
+  .stage img, .stage video { display: block; max-width: 100%; border-radius: 8px; }
+  .stage canvas { position: absolute; left: 12px; top: 12px; pointer-events: none; }
+  #list { font: 13px/1.6 ui-monospace, Menlo, monospace; margin-top: 12px; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<h1>TensorFlow.js Object Detection Starter</h1>
+<div id="status">Loading TensorFlow.js and the COCO-SSD model…</div>
+<div class="bar">
+  <label class="file">Choose image <input type="file" id="fileInput" accept="image/*"></label>
+  <button id="cam" disabled>Start webcam</button>
+  <select id="backend" title="Compute backend">
+    <option value="webgl">WebGL</option><option value="webgpu">WebGPU</option><option value="wasm">WASM</option><option value="cpu">CPU</option>
+  </select>
+  <label>min score <input id="minScore" type="range" min="0.2" max="0.9" step="0.05" value="0.5"></label>
+</div>
+<div class="stage">
+  <img id="img" alt="" hidden>
+  <video id="video" playsinline muted hidden></video>
+  <canvas id="overlay"></canvas>
+</div>
+<div id="list"></div>
+
+<!-- Pinned versions (verified 2026-12-05): tfjs 4.22.0, coco-ssd 2.2.3. Load order matters: tfjs first. -->
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs-backend-wasm@4.22.0/dist/tf-backend-wasm.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs-backend-webgpu@4.22.0/dist/tf-backend-webgpu.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
+<script>
+const $ = (id) => document.getElementById(id);
+const statusEl = $("status"), list = $("list"), overlay = $("overlay"), ctx = overlay.getContext("2d");
+let model = null, streaming = false, rafId = 0;
+
+// WASM backend must know where its .wasm files live when loaded from a CDN.
+tf.wasm && tf.wasm.setWasmPaths("https://cdn.jsdelivr.net/npm/@tensorflow/tfjs-backend-wasm@4.22.0/dist/");
+
+async function useBackend(name) {
+  const ok = await tf.setBackend(name).catch(() => false);
+  await tf.ready();
+  if (!ok) { await tf.setBackend("webgl").catch(() => tf.setBackend("cpu")); await tf.ready(); }
+  $("backend").value = tf.getBackend();
+  return tf.getBackend();
+}
+
+async function init() {
+  try {
+    const be = await useBackend("webgl");
+    model = await cocoSsd.load({ base: "lite_mobilenet_v2" });   // fastest; "mobilenet_v2" = most accurate
+    // Warm-up: the first inference compiles shaders and uploads weights (slow); do it before the user waits.
+    const warm = tf.zeros([300, 300, 3], "int32");
+    await model.detect(warm); warm.dispose();
+    statusEl.textContent = `Ready · backend: ${be} · tensors in memory: ${tf.memory().numTensors}`;
+    statusEl.className = "ready";
+    $("cam").disabled = false;
+  } catch (e) {
+    statusEl.textContent = "Failed to load: " + e.message; statusEl.className = "error";
+  }
+}
+init();
+
+$("backend").addEventListener("change", async (e) => {
+  const be = await useBackend(e.target.value);
+  statusEl.textContent = `Ready · backend: ${be}`;
+});
+
+function draw(preds, w, h) {
+  overlay.width = w; overlay.height = h;
+  ctx.clearRect(0, 0, w, h);
+  ctx.lineWidth = 3; ctx.font = "16px system-ui"; ctx.textBaseline = "top";
+  for (const p of preds) {
+    const [x, y, bw, bh] = p.bbox;                    // [x, y, width, height] in source pixels
+    ctx.strokeStyle = "#00C853"; ctx.strokeRect(x, y, bw, bh);
+    const label = `${p.class} ${(p.score * 100).toFixed(0)}%`;
+    const tw = ctx.measureText(label).width + 8;
+    ctx.fillStyle = "#00C853"; ctx.fillRect(x, y, tw, 22);
+    ctx.fillStyle = "#fff"; ctx.fillText(label, x + 4, y + 3);
+  }
+  list.textContent = preds.map((p) => `${p.class.padEnd(14)} ${p.score.toFixed(2)}  [${p.bbox.map(Math.round).join(", ")}]`).join("\n");
+}
+
+function fitOverlay(el) {               // overlay must match the *displayed* size; scale boxes accordingly
+  const r = el.getBoundingClientRect();
+  overlay.style.width = r.width + "px"; overlay.style.height = r.height + "px";
+}
+
+$("fileInput").addEventListener("change", (e) => {
+  const f = e.target.files[0]; if (!f) return;
+  stopCam();
+  const img = $("img"); img.hidden = false; img.src = URL.createObjectURL(f);
+});
+$("img").addEventListener("load", async () => {
+  if (!model) return;
+  const img = $("img");
+  const t0 = performance.now();
+  const preds = await model.detect(img, 20, +$("minScore").value);   // (input, maxNumBoxes, minScore)
+  draw(preds, img.naturalWidth, img.naturalHeight); fitOverlay(img);
+  statusEl.textContent = `${preds.length} objects · ${(performance.now() - t0).toFixed(0)} ms · backend ${tf.getBackend()} · tensors ${tf.memory().numTensors}`;
+});
+
+$("cam").addEventListener("click", async () => {
+  if (streaming) return stopCam();
+  const video = $("video");
+  try {
+    video.srcObject = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user", width: 640, height: 480 }, audio: false });
+    await video.play();
+  } catch (e) { statusEl.textContent = "Camera error: " + e.message; statusEl.className = "error"; return; }
+  $("img").hidden = true; video.hidden = false; streaming = true; $("cam").textContent = "Stop webcam";
+  const loop = async () => {
+    if (!streaming) return;
+    const preds = await model.detect(video, 20, +$("minScore").value);
+    draw(preds, video.videoWidth, video.videoHeight); fitOverlay(video);
+    rafId = requestAnimationFrame(loop);
+  };
+  loop();
+});
+
+function stopCam() {
+  if (!streaming) return;
+  streaming = false; cancelAnimationFrame(rafId);
+  const v = $("video"); v.srcObject && v.srcObject.getTracks().forEach((t) => t.stop());
+  v.hidden = true; $("cam").textContent = "Start webcam";
+}
+</script>
+</body>
+</html>

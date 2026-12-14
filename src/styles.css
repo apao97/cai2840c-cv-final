@@ -2059,3 +2059,8 @@ dialog.effects::backdrop { background: rgb(0 0 0 / 0.45); }
   .toolbar > .btn--plain > span:not([class^="icon"]) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
   .toolbar .segmented { min-width: 0; }
 }
+
+/* ---------- Wave O: Things (object effects) ---------- */
+.kind-chip__icon[class*="kind-chip__icon--object-"] {
+  background: radial-gradient(circle at 50% 50%, #fff 0 8%, #ffd6ec 20%, rgb(255 111 174 / 0.55) 40%, transparent 62%), #2a1430;
+}

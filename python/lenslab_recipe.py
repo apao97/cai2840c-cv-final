@@ -300,6 +300,8 @@ def apply_recipe(recipe: dict, bgr: np.ndarray, warn=lambda m: print(f"warning: 
     cur = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
     for layer in recipe["layers"]:
         style = layer.get("style")
+        if style == "none":                      # No filter (Wave M): the photo as it is
+            continue
         if style not in SUPPORTED:
             warn(f"style '{style}' is not in the Python bridge yet ({', '.join(SUPPORTED)}); skipped.")
             continue

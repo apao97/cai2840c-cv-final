@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenCV.js Starter</title>
+<style>
+  :root { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; color: #1b1f24; }
+  body { margin: 0; padding: 24px; background: #f6f7f9; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  #status { font-size: 14px; margin-bottom: 16px; color: #555; }
+  #status.ready { color: #137333; } #status.error { color: #b3261e; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 16px; }
+  button, select, label.file { font: inherit; padding: 8px 12px; border-radius: 8px; border: 1px solid #c9ced6; background: #fff; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  .panes { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+  .pane { background: #fff; border: 1px solid #e3e6ea; border-radius: 12px; padding: 12px; }
+  .pane h2 { font-size: 13px; font-weight: 600; margin: 0 0 8px; color: #555; text-transform: uppercase; letter-spacing: .04em; }
+  canvas, img, video { max-width: 100%; display: block; border-radius: 8px; background: #eef0f3; }
+  #info { font: 13px/1.5 ui-monospace, Menlo, monospace; white-space: pre-wrap; margin-top: 12px; }
+  input[type=file], [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<h1>OpenCV.js Starter</h1>
+<div id="status">Loading OpenCV.js (about 10 MB, first load only)…</div>
+
+<div class="bar">
+  <label class="file">Choose image <input type="file" id="fileInput" accept="image/*"></label>
+  <select id="op">
+    <option value="gray">Grayscale</option>
+    <option value="canny" selected>Canny edges</option>
+    <option value="contours">Contours + boxes</option>
+    <option value="threshold">Adaptive threshold</option>
+    <option value="blur">Gaussian blur</option>
+    <option value="faces">Faces (YuNet ONNX)</option>
+  </select>
+  <label class="file">Load .onnx model <input type="file" id="modelInput" accept=".onnx"></label>
+  <button id="run" disabled>Run</button>
+  <button id="cam" disabled>Start webcam</button>
+</div>
+
+<div class="panes">
+  <div class="pane"><h2>Input</h2><img id="imageSrc" alt=""><video id="video" playsinline muted hidden></video></div>
+  <div class="pane"><h2>Output</h2><canvas id="canvasOutput"></canvas></div>
+</div>
+<div id="info"></div>
+
+<script>
+/* ---------- 1. Load OpenCV.js and wait until it is really ready ---------- */
+// The global `cv` can be a Promise (newer builds) or a Module object that fires onRuntimeInitialized.
+let cvReady = null;
+function whenCvReady() {
+  if (cvReady) return cvReady;
+  cvReady = new Promise((resolve, reject) => {
+    const check = async () => {
+      if (typeof cv === "undefined") return setTimeout(check, 50);
+      if (cv instanceof Promise) { cv = await cv; return resolve(cv); }
+      if (cv.Mat) return resolve(cv);
+      cv.onRuntimeInitialized = () => resolve(cv);
+    };
+    check();
+    setTimeout(() => reject(new Error("OpenCV.js did not load within 60 s")), 60000);
+  });
+  return cvReady;
+}
+
+const $ = (id) => document.getElementById(id);
+const statusEl = $("status"), info = $("info");
+let modelFile = null;      // name of the ONNX file inside the Emscripten virtual FS
+let faceDetector = null;
+let streaming = false, cap = null, frame = null;
+
+whenCvReady().then(() => {
+  statusEl.textContent = "OpenCV.js is ready.";
+  statusEl.className = "ready";
+  $("run").disabled = false; $("cam").disabled = false;
+}).catch((e) => { statusEl.textContent = e.message; statusEl.className = "error"; });
+
+/* ---------- 2. Inputs ---------- */
+$("fileInput").addEventListener("change", (e) => {
+  const f = e.target.files[0]; if (!f) return;
+  stopCamera();
+  $("imageSrc").hidden = false;
+  $("imageSrc").src = URL.createObjectURL(f);
+});
+$("imageSrc").addEventListener("load", () => runOnce());
+$("run").addEventListener("click", () => runOnce());
+$("op").addEventListener("change", () => { if (!streaming) runOnce(); });
+
+// Put a user-chosen model into OpenCV's in-memory file system so cv.FaceDetectorYN / cv.readNet can open it.
+$("modelInput").addEventListener("change", async (e) => {
+  const f = e.target.files[0]; if (!f) return;
+  await whenCvReady();
+  const bytes = new Uint8Array(await f.arrayBuffer());
+  try { cv.FS_unlink("/" + f.name); } catch (_) {}
+  cv.FS_createDataFile("/", f.name, bytes, true, false, false);
+  modelFile = f.name; faceDetector = null;
+  info.textContent = `Loaded model ${f.name} (${(bytes.length / 1024).toFixed(0)} KB).`;
+});
+
+/* ---------- 3. Processing (every Mat you create, you delete) ---------- */
+function process(src /* RGBA Mat */, dst /* output Mat */) {
+  const op = $("op").value;
+  const gray = new cv.Mat();
+  try {
+    if (op === "gray") {
+      cv.cvtColor(src, dst, cv.COLOR_RGBA2GRAY);
+    } else if (op === "canny") {
+      cv.cvtColor(src, gray, cv.COLOR_RGBA2GRAY);
+      cv.GaussianBlur(gray, gray, new cv.Size(5, 5), 0);
+      cv.Canny(gray, dst, 50, 150);
+    } else if (op === "blur") {
+      cv.GaussianBlur(src, dst, new cv.Size(15, 15), 0);
+    } else if (op === "threshold") {
+      cv.cvtColor(src, gray, cv.COLOR_RGBA2GRAY);
+      cv.adaptiveThreshold(gray, dst, 255, cv.ADAPTIVE_THRESH_GAUSSIAN_C, cv.THRESH_BINARY, 11, 2);
+    } else if (op === "contours") {
+      src.copyTo(dst);
+      cv.cvtColor(src, gray, cv.COLOR_RGBA2GRAY);
+      cv.GaussianBlur(gray, gray, new cv.Size(5, 5), 0);
+      cv.threshold(gray, gray, 0, 255, cv.THRESH_BINARY + cv.THRESH_OTSU);
+      // Objects can be lighter or darker than the background: keep the smaller side as foreground.
+      if (cv.countNonZero(gray) > gray.rows * gray.cols / 2) cv.bitwise_not(gray, gray);
+      const contours = new cv.MatVector(), hierarchy = new cv.Mat();
+      cv.findContours(gray, contours, hierarchy, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE);
+      let kept = 0;
+      for (let i = 0; i < contours.size(); i++) {
+        const c = contours.get(i);
+        if (cv.contourArea(c) > 200) {
+          const r = cv.boundingRect(c);
+          cv.rectangle(dst, new cv.Point(r.x, r.y), new cv.Point(r.x + r.width, r.y + r.height), new cv.Scalar(0, 200, 0, 255), 2);
+          kept++;
+        }
+        c.delete();
+      }
+      contours.delete(); hierarchy.delete();
+      info.textContent = `Objects (area > 200 px): ${kept}`;
+    } else if (op === "faces") {
+      src.copyTo(dst);
+      if (!modelFile) { info.textContent = "Load face_detection_yunet_2026may.onnx with “Load .onnx model” first."; return; }
+      const bgr = new cv.Mat(); cv.cvtColor(src, bgr, cv.COLOR_RGBA2BGR);
+      const size = new cv.Size(src.cols, src.rows);
+      if (!faceDetector) faceDetector = new cv.FaceDetectorYN(modelFile, "", size, 0.8, 0.3, 5000);
+      faceDetector.setInputSize(size);
+      const faces = new cv.Mat();
+      faceDetector.detect(bgr, faces);
+      const d = faces.data32F;
+      for (let i = 0; i < faces.rows; i++) {
+        const [x, y, w, h] = [d[i * 15], d[i * 15 + 1], d[i * 15 + 2], d[i * 15 + 3]];
+        cv.rectangle(dst, new cv.Point(x, y), new cv.Point(x + w, y + h), new cv.Scalar(255, 64, 64, 255), 2);
+        for (let k = 0; k < 5; k++) cv.circle(dst, new cv.Point(d[i * 15 + 4 + 2 * k], d[i * 15 + 5 + 2 * k]), 2, new cv.Scalar(255, 255, 0, 255), -1);
+      }
+      info.textContent = `Faces: ${faces.rows}`;
+      bgr.delete(); faces.delete();
+    }
+  } finally {
+    gray.delete();
+  }
+}
+
+async function runOnce() {
+  await whenCvReady();
+  const img = $("imageSrc");
+  if (!img.src || !img.complete || !img.naturalWidth) return;
+  const src = cv.imread(img);            // RGBA, CV_8UC4
+  const dst = new cv.Mat();
+  const t0 = performance.now();
+  try {
+    process(src, dst);
+    cv.imshow("canvasOutput", dst);
+    if (!info.textContent || $("op").value !== "contours" && $("op").value !== "faces")
+      info.textContent = `${src.cols}×${src.rows} · ${(performance.now() - t0).toFixed(1)} ms`;
+  } catch (err) {
+    info.textContent = "Error: " + (typeof err === "number" ? cv.exceptionFromPtr(err).msg : err);
+  } finally {
+    src.delete(); dst.delete();
+  }
+}
+
+/* ---------- 4. Webcam loop (requires https or localhost) ---------- */
+$("cam").addEventListener("click", async () => {
+  if (streaming) return stopCamera();
+  await whenCvReady();
+  const video = $("video");
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 }, audio: false });
+    video.srcObject = stream;
+    await video.play();
+  } catch (e) { info.textContent = "Camera error: " + e.message; return; }
+  video.width = video.videoWidth; video.height = video.videoHeight;   // cv.VideoCapture reads these attributes
+  video.hidden = false; $("imageSrc").hidden = true;
+  cap = new cv.VideoCapture(video);
+  frame = new cv.Mat(video.height, video.width, cv.CV_8UC4);
+  streaming = true; $("cam").textContent = "Stop webcam";
+  const out = new cv.Mat();
+  const loop = () => {
+    if (!streaming) { out.delete(); return; }
+    cap.read(frame);
+    process(frame, out);
+    cv.imshow("canvasOutput", out);
+    requestAnimationFrame(loop);
+  };
+  requestAnimationFrame(loop);
+});
+
+function stopCamera() {
+  if (!streaming) return;
+  streaming = false;
+  const video = $("video");
+  video.srcObject && video.srcObject.getTracks().forEach((t) => t.stop());
+  video.hidden = true; $("imageSrc").hidden = false;
+  if (frame) { frame.delete(); frame = null; }
+  $("cam").textContent = "Start webcam";
+}
+</script>
+<!-- Official build: https://docs.opencv.org/5.1.0/opencv.js · npm mirror on jsDelivr (works in Claude previews): -->
+<script async src="https://cdn.jsdelivr.net/npm/@techstark/opencv-js@5.0.0-release.1/dist/opencv.js"></script>
+</body>
+</html>
