@@ -15,6 +15,7 @@ A camera-and-photo lab that runs **entirely in your browser**. Upload a photo or
   - Colour palette: k-means main colours, plus "Looks that match" presets.
 - **Sharing:** save a look as a **recipe**, download it as a `.lenslab.json` file or copy a share link (`#r=…`; it shares settings, never photos). The same recipe runs in **Python/OpenCV** ([`python/`](python/README.md)).
 - **Boomerang & Speed:** make a new clip from a recording (forward and back, or 0.5×/2×), re-encoded on the device.
+- **Fast mode (GPU):** in Live, three WebGL 2 shaders written for this project (VHS glitch with Bayer dithering, Sketch, Pointillist) run at the display's frame rate, with an optional **PNG face mask** (your own PNG, or the built-in Heart Shades) placed from YuNet's eye landmarks. Without WebGL 2 the app keeps the regular filters.
 
 **How it's built**
 - **Computer vision:** [OpenCV.js](https://docs.opencv.org/4.13.0/) **4.13.0** (OpenCV compiled to WebAssembly) in one Web Worker, so the page never freezes. ONNX models run with `cv.dnn` (`FaceDetectorYN`, `readNetFromONNX`).
@@ -39,6 +40,8 @@ Save ─► toBlob / MediaRecorder ─► db.js: one IndexedDB transaction ─�
 | `src/ui/lab-panel.js`, `src/ui/lab-h2.js`, `src/ui/lab-h3.js`, `src/ui/wipe.js` | Lab rows (Looks, Motion, People, Colour, Share) and the Compare wipe |
 | `src/ui/palette.js` | "Looks that match" rules (palette statistics → presets), as data |
 | `src/recipe-link.js` | Recipe files and `#r=` share links (deflate + base64url, 2,000-character cap) |
+| `src/gpu/gl-filters.js`, `src/ui/lab-fast.js` | Fast mode: WebGL 2 renderer and shaders, mask placement, Lab rows |
+| `assets/masks/heart-shades.png` | Default face mask (original art, made for this project) |
 | `src/video-fx.js`, `src/recorder.js` | Boomerang & Speed re-encoding; canvas recording |
 | `src/image-input.js`, `src/camera.js`, `src/zip.js` | Decode and downscale photos, webcam capture, `.zip` export |
 | `src/engine.js`, `src/sketch.worker.js` | Loads OpenCV in a classic worker; render queue, sessions, models, watchdog, restart |
@@ -131,4 +134,5 @@ Images and videos are processed and stored only in your browser (IndexedDB on th
 - **OpenCV / OpenCV.js 4.13.0**: Apache License 2.0. <https://opencv.org>
 - **YuNet** face detector (`face_detection_yunet_2023mar.onnx`, OpenCV Zoo): MIT License.
 - **PP-HumanSeg** person segmentation (`human_segmentation_pphumanseg_2023mar.onnx`, OpenCV Zoo, from PaddleSeg): Apache License 2.0.
+- **Fast mode** uses no third-party code: the shaders and the WebGL 2 renderer are this project's own, and WebGL 2 is a browser API. The Heart Shades mask is original art drawn for this project.
 - Both models come from [OpenCV Zoo](https://github.com/opencv/opencv_zoo), pinned by SHA-256. The deployed site serves their full licence texts at `/vendor/LICENSES-models.txt` (written by `scripts/fetch-models.sh`).

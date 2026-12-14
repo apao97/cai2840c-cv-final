@@ -336,8 +336,26 @@ function handleLoadModel(msg) {
   });
 }
 
+// Fast mode (Wave I): YuNet landmarks only, no rendering. {type:'detectFaces', id, imageData}
+// → {type:'result', id, faces:[{x,y,w,h,re,le,nose,score}] | null, ms}. null = finder not loaded.
+function handleDetectFaces(msg) {
+  if (!cvReady) {
+    self.postMessage({ type: 'error', id: msg.id, message: 'The image engine is still loading.' });
+    return;
+  }
+  var t0 = Date.now();
+  try {
+    var face = self.FX && self.FX.face;
+    var faces = face && typeof face.detect === 'function' ? face.detect(cvApi, msg.imageData) : null;
+    self.postMessage({ type: 'result', id: msg.id, faces: faces, ms: Date.now() - t0 });
+  } catch (err) {
+    self.postMessage({ type: 'error', id: msg.id, message: 'Face finding failed: ' + String(err && err.message ? err.message : err) });
+  }
+}
+
 // Non-render messages: resetSession, loadModel, cancelModel. Unknown types are ignored.
 function handleControl(msg) {
+  if (msg.type === 'detectFaces') { handleDetectFaces(msg); return; }
   if (msg.type === 'resetSession') { resetSession(String(msg.sessionId)); return; }
   if (msg.type === 'cancelModel') { if (self.FX.models) self.FX.models.cancel(msg.model); return; }
   if (msg.type === 'loadModel') {

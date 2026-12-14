@@ -188,6 +188,7 @@ export class SketchEngine extends EventTarget {
           if (job.live) this._liveDone(msg.ms);
           if (job.stale) job.reject(namedError('StaleRenderError', 'Superseded by a newer render'));
           else if (job.kind === 'renderScene') job.resolve({ imageData: msg.imageData, extras: msg.extras || null });
+          else if (job.kind === 'detectFaces') job.resolve(Array.isArray(msg.faces) ? msg.faces : null);
           else job.resolve(msg.imageData);
           this._pump();
         } else if (msg.fatal) {
@@ -321,6 +322,18 @@ export class SketchEngine extends EventTarget {
   }
 
   /**
+   * Fast mode (Wave I): find faces with YuNet on a small frame, without rendering.
+   * Resolves [{x, y, w, h, re:{x,y}, le:{x,y}, nose:{x,y}, score}] in the frame's pixels, or
+   * null when the face finder isn't loaded (call loadModel('yunet') first). Never supersedes
+   * renders; callers keep one request in flight. The frame's buffer is transferred.
+   */
+  detectFaces(imageData, opts = {}) {
+    if (this.state === 'failed') return Promise.reject(namedError('EngineLoadError', MESSAGES.unavailable));
+    const timeoutMs = opts.timeoutMs != null ? opts.timeoutMs : LIVE_TIMEOUT_MS;
+    return this._enqueue({ kind: 'detectFaces', live: false, imageData: copyImage(imageData, true), timeoutMs, supersede: false });
+  }
+
+  /**
    * Clear the worker's state for one session (new photo, camera flip, Live exit).
    * Fire-and-forget; a worker restart clears every session anyway.
    */
@@ -437,7 +450,9 @@ export class SketchEngine extends EventTarget {
     const job = this._queue.shift();
     this._current = job;
     job.timer = setTimeout(() => this._onTimeout(job), job.timeoutMs);
-    const msg = job.kind === 'renderScene'
+    const msg = job.kind === 'detectFaces'
+      ? { type: 'detectFaces', id: job.id, imageData: job.imageData }
+      : job.kind === 'renderScene'
       ? { type: 'renderScene', id: job.id, scene: job.scene, imageData: job.imageData, live: job.live,
           sessionId: job.sessionId, frameIndex: job.frameIndex }
       : job.kind === 'renderStack'

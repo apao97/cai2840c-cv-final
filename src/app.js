@@ -23,6 +23,7 @@ import {
 } from './scene.js';
 import { makeLink, payloadFromHash, readRecipe, recipeFileName, recipeError, MAX_FILE_BYTES } from './recipe-link.js';
 import { videoFxSupported, makeClip } from './video-fx.js';
+import { GpuFilters, gpuSupported, faceGeometry, easeFaces, loadMaskFile, loadMaskBlob, FAST_FILTERS } from './gpu/gl-filters.js';
 import { createWipe } from './ui/wipe.js';
 import { createLabPanel, XRAY_LABELS } from './ui/lab-panel.js';
 
@@ -1345,6 +1346,7 @@ function openLive(trigger) {
   setInertOutside(true);
   labPanel.place();
   labPanel.render();
+  syncFastUi();
   renderFilters();
   engine.resetLiveStats();
   clearInterval(L.statsTimer);
@@ -1370,6 +1372,8 @@ function closeLive({ restoreFocus = true, silent = false } = {}) {
   engine.resetLiveStats();
   engine.resetSession && engine.resetSession(L.sessionId);
   liveWipe.hide();
+  el.liveCompare.hidden = false;                       // Wave I: back from Fast mode
+  el.live.classList.remove('is-fast');
   el.liveCompare.setAttribute('aria-pressed', 'false');
   labPanel.closeSheet();
   if (el.addDialog.open) el.addDialog.close();
@@ -1521,7 +1525,10 @@ function stopLiveLoop(message) {
 }
 function liveTick() {
   if (!L.loop || !L.open) return;
-  if (!L.busy && state.engineReady && !document.hidden) sendLiveFrame();
+  if (!document.hidden) {
+    if (fastActive()) renderFast();                      // Wave I: GPU path, every display frame
+    else if (!L.busy && state.engineReady) sendLiveFrame();
+  }
   requestAnimationFrame(liveTick);
 }
 /** New worker session (H-contract §0): per Live session and per camera flip; the old one is reset. */
@@ -1605,7 +1612,7 @@ function onLiveFrameError(err) {
 
 /** Slow-device note with hysteresis: < 8 fps for 3 s → show (and use ~360 px frames); ≥ 10 fps for 5 s → hide. */
 function checkLiveSpeed() {
-  if (!L.open || !L.loop || !L.firstFrame) return;
+  if (!L.open || !L.loop || !L.firstFrame || fastActive()) return;
   const fps = engine.stats ? engine.stats.liveFps : 0;
   if (!fps) return;
   L.slowCount = fps < 8 ? L.slowCount + 1 : 0;
@@ -1665,6 +1672,7 @@ el.shutter.addEventListener('click', () => {
 });
 
 async function takePhoto() {
+  if (fastActive()) { await takeFastPhoto(); return; }    // Wave I: saved straight to the gallery
   let frame;
   try { frame = captureFrame(el.liveVideo); } catch (_) { return; }   // full resolution, unmirrored
   announce(state.lab.view !== 'final' ? COPY.xrayShutter : COPY.photoTaken);
@@ -1762,6 +1770,7 @@ function startRecording() {
   const audioTrack = L.mic ? L.mic.getAudioTracks()[0] : null;
   try {
     L.recThumb = thumbCanvas(L.resultCanvas);             // first frame → JPEG thumb + poster
+    L.recFast = fastActive() ? { ...state.fast } : null;  // Wave I: a Fast clip saves as Fast
     L.recorder = new CanvasRecorder(L.resultCanvas, {      // the result canvas: no Compare, no X-ray
       audioTrack, fps: 30, onerror: () => stopRecording({ reason: 'error' }),
     });
@@ -1835,6 +1844,11 @@ async function stopRecording({ reason = 'user' } = {}) {
       ...clip, thumb, layers, scene: clipScene, note,
       width: L.resultCanvas.width, height: L.resultCanvas.height,
     };
+    if (L.recFast) {                                       // Wave I: Fast filter, not the CPU stack
+      full.layers = fastLayers(L.recFast);
+      full.scene = undefined;
+      full.title = `${fastLabel(L.recFast.kind)} video, ${fmtDate(Date.now())}`;
+    }
     if (document.hidden) L.reviewDeferred = full;          // opens when the page is shown again
     else openReview(full);
     opened = true;
@@ -1849,7 +1863,7 @@ async function stopRecording({ reason = 'user' } = {}) {
  * the clip in the open sheet; title — use this title.
  */
 function openReview(clip, { fromGallery = false, derivedFrom = null, keepOpen = false, title: given } = {}) {
-  const title = given || defaultTitleFor(clip.layers, 'video', Date.now());
+  const title = given || clip.title || defaultTitleFor(clip.layers, 'video', Date.now());
   if (keepOpen && state.review && state.review.posterUrl) URL.revokeObjectURL(state.review.posterUrl);
   const R = state.review = {
     clip, title, ext: db.videoExtension(clip.mimeType), downloaded: false, saved: false, reason: '',
@@ -3038,6 +3052,200 @@ clipfx.back.addEventListener('click', () => {
   clipfx.toggle.focus();
 });
 
+// ======================================================================================
+// Wave I — Fast mode: real-time GPU filters in Live + PNG face mask (src/gpu/gl-filters.js)
+// ======================================================================================
+const FAST_EDGE = 1280;          // long edge of the Live GPU render
+const FAST_FACE_EDGE = 320;      // frames sent to YuNet
+const FAST_FACE_MS = 100;        // ≤ 10 face detections a second
+const FAST_MASK_URL = '/assets/masks/heart-shades.png';
+state.fast = { on: false, kind: 'vhs', a: 50, b: 50, strength: 100, mask: { on: false, custom: false, name: '' } };
+const fastGpu = {
+  supported: gpuSupported(), gpu: null, maskReady: false, maskLoading: null,
+  faces: [], target: [], faceBusy: false, faceAt: 0, faceSeenAt: 0, faceCanvas: null, lastW: 0, lastH: 0,
+};
+
+/** The GPU renderer, created on first use. false when WebGL 2 failed or the context was lost. */
+function ensureGpu() {
+  if (!fastGpu.supported) return false;
+  if (!fastGpu.gpu) {
+    fastGpu.gpu = new GpuFilters();
+    if (!fastGpu.gpu.ok) console.warn('Fast mode:', fastGpu.gpu.error);
+  }
+  if (fastGpu.gpu.ok && state.fast.mask.on && !fastGpu.maskReady) loadFastMask();
+  return fastGpu.gpu.ok;
+}
+function fastActive() { return L.open && state.fast.on && ensureGpu(); }
+
+/** Upload the mask (the user's PNG from settings, else Heart Shades) to the GPU once. */
+function loadFastMask() {
+  if (fastGpu.maskLoading) return fastGpu.maskLoading;
+  fastGpu.maskLoading = (async () => {
+    let canvas = null;
+    if (state.fast.mask.custom) {
+      try { const s = await db.getSettings(); if (s.fastMaskPng instanceof Blob) canvas = (await loadMaskBlob(s.fastMaskPng)).canvas; } catch (_) { /* fall back */ }
+      if (!canvas) { state.fast.mask.custom = false; state.fast.mask.name = ''; persistFast(); }
+    }
+    if (!canvas) {
+      try { canvas = (await loadMaskBlob(await (await fetch(FAST_MASK_URL)).blob())).canvas; } catch (_) { canvas = null; }
+    }
+    if (canvas && fastGpu.gpu) { fastGpu.gpu.setMask(canvas); fastGpu.maskReady = true; }
+    fastGpu.maskLoading = null;
+    if (labPanel) labPanel.render();
+  })();
+  return fastGpu.maskLoading;
+}
+
+const fastLabel = (kind) => `${(FAST_FILTERS.find((f) => f.id === kind) || FAST_FILTERS[0]).label} (Fast)`;
+/** What a Fast photo or video saves as its "layers" (unknown style ids: no Edit Again). */
+const fastLayers = (f = state.fast) => [{ style: `fast-${f.kind}`, params: { detail: f.a, contrast: f.b }, strength: f.strength }];
+const fastOpts = (f, faces) => ({ kind: f.kind, a: f.a / 100, b: f.b / 100, strength: f.strength / 100, time: performance.now() / 1000, faces });
+
+/** Faces for this frame, in output pixels: ease toward the latest detection; drop after 0.5 s unseen. */
+function stepFaces(w, h) {
+  if (!state.fast.mask.on || !fastGpu.maskReady) return [];
+  if (performance.now() - fastGpu.faceSeenAt > 500) fastGpu.target = [];
+  const tgt = fastGpu.target.map((g) => ({ cx: g.cx * w, cy: g.cy * h, eye: g.eye * w, angle: g.angle }));
+  if (fastGpu.lastW && fastGpu.lastW !== w) {
+    const k = w / fastGpu.lastW;
+    fastGpu.faces = fastGpu.faces.map((g) => ({ ...g, cx: g.cx * k, cy: g.cy * k, eye: g.eye * k }));
+  }
+  fastGpu.faces = tgt.length ? easeFaces(fastGpu.faces, tgt, 0.35) : [];
+  return fastGpu.faces;
+}
+
+/** One YuNet request at a time, ≤ 10 a second, on a ≤ 320 px frame (worker; never blocks drawing). */
+async function maybeDetectFaces() {
+  const now = performance.now();
+  if (fastGpu.faceBusy || now - fastGpu.faceAt < FAST_FACE_MS || models.status('yunet').state !== 'ready') return;
+  if (!fastGpu.faceCanvas) fastGpu.faceCanvas = makeCanvas(1, 1);
+  const frame = grabFrame(el.liveVideo, fastGpu.faceCanvas, FAST_FACE_EDGE);
+  if (!frame) return;
+  const fw = frame.width, fh = frame.height, token = L.token;
+  fastGpu.faceBusy = true;
+  fastGpu.faceAt = now;
+  try {
+    const faces = await engine.detectFaces(frame);
+    if (token !== L.token || !Array.isArray(faces)) return;
+    fastGpu.target = faces.map((f) => {
+      const g = faceGeometry(f);
+      return { cx: g.cx / fw, cy: g.cy / fh, eye: g.eye / fw, angle: g.angle };
+    });
+    if (faces.length) fastGpu.faceSeenAt = performance.now();
+  } catch (_) { /* skip this detection; drawing goes on */ } finally {
+    fastGpu.faceBusy = false;
+  }
+}
+
+/** Fast Live frame: video → GPU → result canvas (recorded) → display canvas. No worker round trip. */
+function renderFast() {
+  const v = el.liveVideo;
+  if (!v.videoWidth || v.readyState < 2) return;
+  const s = Math.min(1, FAST_EDGE / Math.max(v.videoWidth, v.videoHeight));
+  const w = Math.round(v.videoWidth * s), h = Math.round(v.videoHeight * s);
+  const faces = stepFaces(w, h);
+  if (!fastGpu.gpu.render(v, w, h, fastOpts(state.fast, faces))) return;
+  fastGpu.lastW = w; fastGpu.lastH = h;
+  const rc = L.resultCanvas;
+  if ((rc.width !== w || rc.height !== h) && !L.recorder) { rc.width = w; rc.height = h; }
+  rc.getContext('2d').drawImage(fastGpu.gpu.canvas, 0, 0, rc.width, rc.height);   // same task as render()
+  const lc = el.liveCanvas;
+  if (lc.width !== rc.width || lc.height !== rc.height) { lc.width = rc.width; lc.height = rc.height; }
+  lc.getContext('2d').drawImage(rc, 0, 0);
+  onLiveFrameOk();
+  if (state.fast.mask.on) maybeDetectFaces();
+}
+
+/** Fast shutter: render the frame at save size on the GPU and save it straight to the gallery. */
+async function takeFastPhoto() {
+  let raw;
+  try { raw = captureFrame(el.liveVideo); } catch (_) { return; }
+  const f = { ...state.fast, mask: { ...state.fast.mask } };
+  const original = drawScaled(raw, raw.width, raw.height, MAX_SAVE_EDGE);
+  const w = original.width, h = original.height;
+  const k = fastGpu.lastW ? w / fastGpu.lastW : 1;
+  const faces = f.mask.on && fastGpu.maskReady ? fastGpu.faces.map((g) => ({ ...g, cx: g.cx * k, cy: g.cy * k, eye: g.eye * k })) : [];
+  if (!fastGpu.gpu.render(el.liveVideo, w, h, fastOpts(f, faces))) return;
+  const out = makeCanvas(w, h);
+  out.getContext('2d').drawImage(fastGpu.gpu.canvas, 0, 0);
+  el.liveCanvas.animate && el.liveCanvas.animate([{ opacity: 0.4 }, { opacity: 1 }], { duration: 120 });
+  announce(COPY.photoTaken);
+  try {
+    const [origBlob, sketchBlob, thumbBlob] = await Promise.all([
+      toBlob(original, 'image/jpeg', 0.9), toBlob(out, 'image/png'), toBlob(thumbCanvas(out), 'image/jpeg', 0.8)]);
+    const id = await db.saveSketch({
+      original: origBlob, sketch: sketchBlob, thumb: thumbBlob, layers: fastLayers(f),
+      title: `${fastLabel(f.kind)} photo, ${fmtDate(Date.now())}`, width: w, height: h, opencvVersion: null,
+    });
+    state.gallery.loaded = false;
+    refreshCount();
+    maybeRequestPersistence();
+    announce(COPY.saved);
+    toast(COPY.saved, {
+      action: 'Undo', duration: 6000,
+      onAction: async () => { await db.deleteSketch(id); state.gallery.loaded = false; refreshCount(); announce('Photo removed.'); },
+    });
+  } catch (err) {
+    console.error(err);
+    toast(err && err.name === 'QuotaExceededError' ? COPY.noSpace || "There isn't enough space to save." : "Couldn't save the photo. Try again.", { error: true });
+  }
+}
+
+/** Compare and X-ray don't apply in Fast mode. */
+function syncFastUi() {
+  const on = !!(L.open && state.fast.on && fastGpu.supported && (!fastGpu.gpu || fastGpu.gpu.ok));
+  el.liveCompare.hidden = on;
+  if (on) liveWipe.hide();
+  el.live.classList.toggle('is-fast', on);
+}
+
+let fastPrefsTimer = 0;
+function persistFast() {
+  clearTimeout(fastPrefsTimer);
+  fastPrefsTimer = setTimeout(() => { db.setSetting('fast', JSON.parse(JSON.stringify(state.fast))).catch(() => {}); }, 400);
+}
+function restoreFast(saved) {
+  if (!saved || typeof saved !== 'object') return;
+  const f = state.fast;
+  const pct = (v, d) => (Number.isFinite(v) ? Math.max(0, Math.min(100, Math.round(v))) : d);
+  f.on = !!saved.on;
+  f.kind = FAST_FILTERS.some((x) => x.id === saved.kind) ? saved.kind : 'vhs';
+  f.a = pct(saved.a, 50); f.b = pct(saved.b, 50); f.strength = pct(saved.strength, 100);
+  const m = saved.mask || {};
+  f.mask = { on: !!m.on, custom: !!m.custom, name: typeof m.name === 'string' ? m.name.slice(0, 120) : '' };
+}
+
+const fastApi = {
+  get: () => state.fast,
+  supported: fastGpu.supported,
+  context: () => ({ live: L.open, recording: !!L.recorder, gpuFailed: !!(fastGpu.gpu && !fastGpu.gpu.ok) }),
+  changed: (what) => {
+    persistFast();
+    if (!state.fast.on || !state.fast.mask.on) { fastGpu.target = []; fastGpu.faces = []; }
+    if (what === 'mask' && state.fast.mask.on && fastGpu.gpu && fastGpu.gpu.ok && !fastGpu.maskReady) loadFastMask();
+    syncFastUi();
+  },
+  chooseMask: async (file) => {
+    const r = await loadMaskFile(file);
+    if (r.error) return r;
+    await db.setSetting('fastMaskPng', file);
+    state.fast.mask.custom = true;
+    state.fast.mask.name = file.name.slice(0, 120);
+    persistFast();
+    if (fastGpu.gpu && fastGpu.gpu.ok) { fastGpu.gpu.setMask(r.canvas); fastGpu.maskReady = true; }
+    return { ok: true };
+  },
+  defaultMask: async () => {
+    state.fast.mask.custom = false;
+    state.fast.mask.name = '';
+    persistFast();
+    db.setSetting('fastMaskPng', null).catch(() => {});
+    if (fastGpu.gpu && fastGpu.gpu.ok) { fastGpu.maskReady = false; await loadFastMask(); }
+  },
+  models,
+  announce: (t) => announce(t),
+};
+
 labPanel = createLabPanel({
   section: el.labSection,
   sheet: el.labSheet,
@@ -3053,6 +3261,7 @@ labPanel = createLabPanel({
   }),
   models,
   h3: h3Api,
+  fast: fastApi,
   onChange: (lab, what) => {
     if (what === 'split') onSplitChanged();
     if (what === 'split' || what === 'overlays') { state.hints = { noPerson: false, noFace: false }; renderBadges(); }
@@ -3070,6 +3279,8 @@ async function init() {
   try {
     state.settings = await db.getSettings();
     restorePrefs(state.settings);
+    restoreFast(state.settings.fast);                    // Wave I
+    if (state.fast.on && state.fast.mask.on) models.ensure('yunet').catch(() => { state.fast.mask.on = false; labPanel.render(); });
     if (state.settings.labOpen === true) labPanel.setSectionOpen(true);
     // Finders switched on last time load quietly from the browser cache (H-D7).
     if (state.lab.split.on) models.ensure('pphumanseg').then(filtersChanged, () => { state.lab.split.on = false; onSplitChanged(); labPanel.render(); });

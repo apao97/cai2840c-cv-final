@@ -47,3 +47,12 @@ Owner: orchestrator. Each entry names the decision, the reason, and who it affec
 - H3-D5: Boomerang copies ≤ 120 frames (first 6 s) into ≤ 480 px canvases; Speed re-records while playing at the new rate (flat memory). Sound is always dropped. A saved gallery video opens in the review sheet with Save hidden until a new clip is made.
 - H3-D6: Python bridge `python/lenslab_recipe.py` ports pencil, ink, charcoal, sepia, noir, pixel, blueprint, linework with the same slider mapping; other styles and browser-only effects are skipped with a warning.
 - Sign-off CP5: 182/182 unit, 96/96 Chromium e2e against the OpenCV stub, 7/7 Python unittest, axe 0 serious/critical. Real OpenCV.js + models still to be checked on the live site.
+
+## Wave I / Fast mode (2026-12-14)
+- I-D1: Live gets a GPU path. With Fast mode on, each display frame goes <video> → WebGL 2 texture → one of three fragment shaders (vhs, sketch, dots) → result canvas (recorded) → display canvas. The worker isn't used for those frames. This doesn't break the "no OpenCV on the main thread" rule, because WebGL isn't OpenCV.
+- I-D2: Face mask: YuNet runs in the worker through a new `detectFaces` message, on ≤ 320 px frames, at most 10 times a second with one request in flight. The mask quad is eased toward each detection (k = 0.35 per frame) and dropped after 0.5 s with no face.
+- I-D3: Mask convention: PNG eyes 40 % down, at 35 % and 65 % across. The user's PNG is ≤ 2 MB, PNG only, scaled to ≤ 1024 px, and stored as the `fastMaskPng` setting. The default is assets/masks/heart-shades.png (original art).
+- I-D4: The Fast shutter saves straight to the gallery (with Undo) and stays in Live, because the GPU look can't be re-applied in the Studio. Fast items save `layers: [{style:'fast-<kind>'}]`, so they get no Edit Again. Fast videos record the GPU canvas.
+- I-D5: Compare and X-ray are hidden in Fast mode. The switch is locked while recording, since the frame size would change. Without WebGL 2, or after a lost context, the app falls back to the worker filters and says so in the Lab.
+- Licensing: the shaders and renderer have no third-party code. YuNet is MIT. MIT and Apache 2.0 cover copyright, and Apache 2.0 also has a contributor patent grant. Neither guarantees freedom from every patent.
+- Sign-off: 187/187 unit, 103/103 Chromium e2e (OpenCV stub; real WebGL 2 in headless Chrome), axe 0 serious/critical.

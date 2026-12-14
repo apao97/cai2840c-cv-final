@@ -2,7 +2,7 @@
 
 CAI2840C computer vision final project. A user uploads a photo or takes one with the webcam, OpenCV.js turns it into a **pencil sketch, ink outline or charcoal drawing** with **Detail** and **Contrast** sliders, and every finished sketch is saved to a gallery (the scan library) that survives a page refresh.
 
-**App display name: LensLab Studio** (decision F-D2). The IndexedDB database stays `sketch-studio` and the repo name is unchanged. Wave F added 12 Y2K/Retro filters with per-style slider labels ([F-contract](docs/handoffs/F-contract.md)). Wave G added Live camera mode with stacks of up to 3 filters, each with its own strength, plus Live video recording ([G-contract](docs/handoffs/G-contract.md)). Wave H added the Draft group (19 styles), the Scene model and the Lab: Living grain, X-ray, Compare, Ghost trails, Person & background, Face sparkle, Colour palette + Looks that match, Recipes (file and `#r=` link, Python bridge in `python/`) and Boomerang & Speed ([architecture](docs/architecture.md), [H-contract](docs/handoffs/H-contract.md)).
+**App display name: LensLab Studio** (decision F-D2). The IndexedDB database stays `sketch-studio` and the repo name is unchanged. Wave F added 12 Y2K/Retro filters with per-style slider labels ([F-contract](docs/handoffs/F-contract.md)). Wave G added Live camera mode with stacks of up to 3 filters, each with its own strength, plus Live video recording ([G-contract](docs/handoffs/G-contract.md)). Wave H added the Draft group (19 styles), the Scene model and the Lab: Living grain, X-ray, Compare, Ghost trails, Person & background, Face sparkle, Colour palette + Looks that match, Recipes (file and `#r=` link, Python bridge in `python/`) and Boomerang & Speed ([architecture](docs/architecture.md), [H-contract](docs/handoffs/H-contract.md)). Wave I added Live **Fast mode**: WebGL 2 shaders (`src/gpu/gl-filters.js`) with a PNG face mask placed by YuNet landmarks.
 
 ## Fixed decisions (do not revisit)
 - **Everything runs in the browser.** Deployed to **Netlify as a static site**: no servers, no Netlify Functions, no API keys, no data leaves the device.
@@ -54,7 +54,7 @@ Ten project subagents live in `.claude/agents/`; 23 project skills live in `.cla
 |---|---|
 | `index.html`, `favicon.svg`, `src/app.js`, `src/camera.js`, `src/image-input.js`, `src/style-catalog.js`, `src/zip.js`, `src/recorder.js` | web-platform-engineer |
 | `src/engine.js`, `src/sketch.worker.js` | webassembly-expert |
-| `src/styles.js` (style functions run in the worker) | opencv-js-expert |
+| `src/styles.js` (style functions run in the worker), `src/gpu/gl-filters.js` (Fast mode shaders) | opencv-js-expert |
 | `src/db.js` | indexeddb-expert |
 | `src/styles.css`, `docs/design/visual-spec.md` | Sable |
 | `docs/design/flows.md` | Wren |
@@ -69,6 +69,7 @@ Ten project subagents live in `.claude/agents/`; 23 project skills live in `.cla
 - **engine.js:** `engine.ready`, `engine.render(style, params, imageData, {timeoutMs})`, `engine.renderStack(layers, imageData, {timeoutMs, live})`, `engine.restart()`, `engine.stats`, `live` events.
 - **styles.js:** `self.STYLES` with 19 style ids (3 sketch, 6 Y2K, 6 Retro, 4 Draft — [F-contract](docs/handoffs/F-contract.md), [H-contract](docs/handoffs/H-contract.md) §1a), each `(cv, imageData, params) → ImageData`; `self.applyStack(cv, imageData, layers)` for 1–3 layers `{style, params, strength}` ([G-contract](docs/handoffs/G-contract.md)).
 - **db.js:** `saveSketch` (optional `title`, `layers`, video items with `mediaType:'video'`), `listSketches`, `getImage`, `renameSketch`, `deleteSketch`, `getSettings`, `setSetting`, `exportAll`, `storageInfo`, `requestPersistence`, `resetAll`, plus `canFit`, `layersOf`, `mediaTypeOf`, `sceneOf`, `videoExtension`; recipes `getRecipes`, `saveRecipe`, `deleteRecipe`; optional `scene` and `palette` on save.
+- **Fast mode (Wave I):** `engine.detectFaces(imageData)` → worker `{type:'detectFaces', id, imageData}` → `{type:'result', id, faces}` (YuNet landmarks, `null` if the finder isn't loaded). GPU rendering happens on the page (WebGL 2, not OpenCV); the mask PNG convention is eyes 40 % down at 35 %/65 % across.
 - **Scenes (Wave H):** `renderScene {id, scene, imageData, live, sessionId, frameIndex}` → `{imageData, extras}`; `scene.analyze = {palette:'photo'|'result'}` asks for `extras.palette` (never saved). Recipes: `src/recipe-link.js`, schema `recipes/recipe.schema.json`.
 - **Sliders:** two per style, 0–100, default 50, higher = more; labels differ per style (`src/style-catalog.js`). Each layer also has a Strength 0–100 %.
 - **Images:** preview ≤ 800 px, saved ≤ 2048 px; original JPEG q0.9, sketch PNG, thumb JPEG ~320 px.

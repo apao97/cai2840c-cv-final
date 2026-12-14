@@ -12,6 +12,7 @@
 
 import { createH2Rows } from './lab-h2.js';
 import { createH3Rows } from './lab-h3.js';
+import { createFastRows } from './lab-fast.js';
 
 const COPY = {
   looks: 'Looks',
@@ -58,6 +59,7 @@ function h(tag, props = {}, ...kids) {
  * @param {() => void} [o.beforeSheetOpen]               e.g. close Adjust (never both open)
  * @param {object} [o.models]  finder API for H2 rows: {status(name), ensure(name), cancel(name)}
  * @param {object} [o.h3]      API for the H3 rows (Colour palette, Recipes): see ui/lab-h3.js
+ * @param {object} [o.fast]    API for the Fast mode rows (GPU filters, PNG face mask): see ui/lab-fast.js
  */
 export function createLabPanel(o) {
   const { section, sheet, buttons, getLab, onChange, announce, context, isWide } = o;
@@ -108,6 +110,8 @@ export function createLabPanel(o) {
   if (h2) content.append(...h2.groups);
   const h3 = o.h3 ? createH3Rows({ h, api: o.h3 }) : null;
   if (h3) content.append(...h3.groups);
+  const fast = o.fast ? createFastRows({ h, api: o.fast }) : null;   // Wave I: first group
+  if (fast) content.prepend(...fast.groups);
 
   // ----- events -----
   grainSwitch.addEventListener('change', () => {
@@ -159,6 +163,7 @@ export function createLabPanel(o) {
     if (r) r.checked = true;
     if (h2) h2.render();
     if (h3) h3.render();
+    if (fast) fast.render();
     // Counts
     const n = count();
     for (const b of buttons) {
