@@ -4,7 +4,7 @@
 // A Scene is the one data shape for a photo edit, a Live session, a saved gallery item and a recipe:
 //   { app:'lenslab', v:1,
 //     layers:   [{style, params:{detail, contrast, mode?, stampText?}, strength}]  1–3, bottom → top
-//     split:    {on, subject:[layers], feather}        Person & background (H2)
+//     split:    {on, subject:[layers], feather, bg}    Person & background (H2; bg: Wave J)
 //     trails:   {on, kind, decay, strength}            Ghost trails (H2)
 //     overlays: {on, kind, strength}                   Face sparkle (H2)
 //     grain:    {living}                               Living grain (H1)
@@ -22,14 +22,18 @@ export const SCENE_VERSION = 1;
 export const MAX_LAYERS = 3;
 export const VIEWS = Object.freeze(['final', 'edges', 'luma']);
 export const TRAIL_KINDS = Object.freeze(['ghost', 'neon', 'sketch']);
-export const OVERLAY_KINDS = Object.freeze(['starburst', 'pixel', 'frame', 'spotlight']);
+export const OVERLAY_KINDS = Object.freeze(['starburst', 'pixel', 'frame', 'spotlight',
+  // Wave J: procedural kinds (src/fx/overlays.js)
+  'wings', 'badges', 'viewfinder', 'streak', 'target', 'meters', 'scan', 'visor']);
+/** Wave J: what Person & background does to the background (src/fx/segment.js). */
+export const BG_TREATMENTS = Object.freeze(['none', 'dim', 'mono', 'scan']);
 export const SIDES = Object.freeze(['background', 'person']);
 /** Styles with grain / noise / dots / scan lines that Living grain animates (H-contract §1b, flows §7.14). */
 export const GRAIN_STYLES = Object.freeze(['digicam', 'sepia', 'vhs', 'noir', 'glitch', 'halftone', 'webcam', 'stipple']);   // O-H1: Polaroid paper grain stays still
 
 /** Feature blocks with their defaults: every feature off (contract §0). */
 export const FEATURE_DEFAULTS = Object.freeze({
-  split: Object.freeze({ on: false, subject: Object.freeze([]), feather: 50 }),
+  split: Object.freeze({ on: false, subject: Object.freeze([]), feather: 50, bg: 'none' }),
   trails: Object.freeze({ on: false, kind: 'neon', decay: 60, strength: 70 }),
   overlays: Object.freeze({ on: false, kind: 'starburst', strength: 80 }),
   grain: Object.freeze({ living: false }),
@@ -45,7 +49,7 @@ const clone = (v) => JSON.parse(JSON.stringify(v));
 /** Default feature blocks (fresh copies). */
 export function defaultLab() {
   return {
-    split: { on: false, subject: [], feather: 50 },
+    split: { on: false, subject: [], feather: 50, bg: 'none' },
     trails: { ...FEATURE_DEFAULTS.trails },
     overlays: { ...FEATURE_DEFAULTS.overlays },
     grain: { living: false },
@@ -121,6 +125,7 @@ function cleanLab(scene) {
   if (isObj(s.split)) {
     lab.split.on = s.split.on === true;
     lab.split.feather = clamp100(s.split.feather, 50);
+    if (BG_TREATMENTS.includes(s.split.bg)) lab.split.bg = s.split.bg;
     lab.split.subject = normalizeLayers(s.split.subject, { side: 'person' });
   }
   if (isObj(s.trails)) {
@@ -205,7 +210,8 @@ export function buildScene(look, { stamp = '' } = {}) {
   return {
     app: APP, v: SCENE_VERSION,
     layers: toLayers(look.stack, 'background'),
-    split: { on: !!lab.split.on, subject: toLayers(look.person || [], 'person'), feather: lab.split.feather },
+    split: { on: !!lab.split.on, subject: toLayers(look.person || [], 'person'), feather: lab.split.feather,
+      bg: BG_TREATMENTS.includes(lab.split.bg) ? lab.split.bg : 'none' },
     trails: { ...lab.trails },
     overlays: { ...lab.overlays },
     grain: { living: !!lab.grain.living },
@@ -227,7 +233,7 @@ export function readScene(sceneInput, styleParams = emptyStyleParams()) {
     stack: strip(scene.layers),
     person: strip(scene.split.subject),
     styleParams: sp,
-    lab: { split: { on: scene.split.on, feather: scene.split.feather }, trails: scene.trails,
+    lab: { split: { on: scene.split.on, feather: scene.split.feather, bg: scene.split.bg || 'none' }, trails: scene.trails,
       overlays: scene.overlays, grain: scene.grain, view: scene.view },
     stampText: (scene.layers.find((l) => l.params && l.params.stampText) || { params: {} }).params.stampText || '',
   };

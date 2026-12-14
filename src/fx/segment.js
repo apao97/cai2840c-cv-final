@@ -100,6 +100,26 @@
     });
   }
 
+  var BG_TREATMENTS = ['none', 'dim', 'mono', 'scan'];
+
+  /** One background pixel after the treatment, written into out[0..2] (values may exceed 255: clamped later). */
+  function treatBg(out, r, g, b, mode, x, y, pitch, grid, drift) {
+    if (mode === 'dim') { out[0] = r * 0.45; out[1] = g * 0.45; out[2] = b * 0.45; return out; }
+    var l = 0.299 * r + 0.587 * g + 0.114 * b;
+    if (mode === 'mono') { out[0] = out[1] = out[2] = l * 0.85; return out; }
+    if (mode === 'scan') {
+      var line = (y + pitch - drift) % pitch === 0 ? 1 : 0;
+      var cell = x % grid === 0 || y % grid === 0 ? 1 : 0;
+      var v = l * 0.5;
+      out[0] = v * 0.75 + 60 * line + 22 * cell;
+      out[1] = v * 0.95 + 150 * line + 45 * cell;
+      out[2] = v * 1.1 + 170 * line + 55 * cell;
+      return out;
+    }
+    out[0] = r; out[1] = g; out[2] = b;
+    return out;
+  }
+
   function sceneStage(cv, imageData, scene, ctx, runLayers, extras) {
     var split = scene.split || {};
     var subject = Array.isArray(split.subject) && split.subject.length ? split.subject : null;
@@ -145,12 +165,24 @@
     var mask = fullMask(cv, prob, w, h, split.feather == null ? 50 : split.feather);
     var out = new Uint8ClampedArray(w * h * 4);
     var a = person.data, b = background.data;
+    // Wave J: background treatment keeps the person apart: 'dim', 'mono' (desaturate, a little
+    // darker) or 'scan' (darker, cool scanlines drifting down, a faint grid). Weighted by (1 - mask),
+    // so the person stays sharp and the edge follows Edge softness.
+    var bg = BG_TREATMENTS.indexOf(split.bg) >= 0 ? split.bg : 'none';
+    var fi = (ctx && ctx.frameIndex) || 0;
+    var pitch = Math.max(3, Math.round(Math.min(w, h) / 120)), grid = pitch * 8, drift = fi % pitch;
+    var px = [0, 0, 0];
     for (var p = 0, q = 0; p < mask.length; p++, q += 4) {
       var m = mask[p];
       var im = 1 - m;
-      out[q] = a[q] * m + b[q] * im;
-      out[q + 1] = a[q + 1] * m + b[q + 1] * im;
-      out[q + 2] = a[q + 2] * m + b[q + 2] * im;
+      var br = b[q], bgc = b[q + 1], bb = b[q + 2];
+      if (bg !== 'none' && im > 0) {
+        treatBg(px, br, bgc, bb, bg, p % w, (p / w) | 0, pitch, grid, drift);
+        br = px[0]; bgc = px[1]; bb = px[2];
+      }
+      out[q] = a[q] * m + br * im;
+      out[q + 1] = a[q + 1] * m + bgc * im;
+      out[q + 2] = a[q + 2] * m + bb * im;
       out[q + 3] = 255;
     }
     var composite = new ImageData(out, w, h);
@@ -161,5 +193,5 @@
   }
 
   root.FX = root.FX || {};
-  root.FX.segment = { sceneStage: sceneStage, personMask: personMask, SIZE: SIZE };
+  root.FX.segment = { sceneStage: sceneStage, personMask: personMask, SIZE: SIZE, treatBg: treatBg, BG_TREATMENTS: BG_TREATMENTS };
 })(typeof self !== 'undefined' ? self : globalThis);

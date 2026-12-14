@@ -41,6 +41,7 @@ var FX_SCRIPTS = [
   '/src/fx/views.js',      // H1 X-ray views
   '/src/fx/temporal.js',   // H2 ghost trails
   '/src/fx/segment.js',    // H2 person & background
+  '/src/fx/overlays.js',   // J procedural face overlays + motion particles
   '/src/fx/face.js',       // H2 face sparkle
   '/src/fx/palette.js',    // H3 palette
   '/src/fx/scene.js',      // H1 self.renderScene pipeline (last: it may look up the others)

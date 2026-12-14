@@ -90,7 +90,7 @@ test('buildScene / readScene round trip with per-side params (H-D4) and the Digi
   const sc = S.buildScene(look, { stamp: "'26 12 05" });
   assert.deepEqual(sc.layers[0], { style: 'digicam', params: { detail: 50, contrast: 50, mode: 'stamp', stampText: "'26 12 05" }, strength: 80 });
   assert.deepEqual(sc.layers[1].params, { detail: 20, contrast: 30 }, 'background vhs params');
-  assert.deepEqual(sc.split, { on: true, subject: [{ style: 'noir', params: { detail: 50, contrast: 90 }, strength: 100 }], feather: 40 });
+  assert.deepEqual(sc.split, { on: true, subject: [{ style: 'noir', params: { detail: 50, contrast: 90 }, strength: 100 }], feather: 40, bg: 'none' });   // Wave J: bg defaults to 'none'
   assert.equal(sc.view, 'edges');
   assert.equal(S.countEffects(sc), 3, 'split + living grain + X-ray');
   assert.equal(S.isPlainScene(sc), false);

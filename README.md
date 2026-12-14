@@ -11,7 +11,8 @@ A camera-and-photo lab that runs **entirely in your browser**. Upload a photo or
   - Compare: a split-wipe between the photo and the result.
   - Ghost trails: optical-flow motion trails.
   - Person & background: separate filters for each, using PP-HumanSeg segmentation.
-  - Face sparkle: overlays that follow faces, using YuNet face detection.
+  - Face sparkle: 12 overlays that follow faces, using YuNet face detection. Retro & Y2K: Sparkles, Pixel hearts, Chrome frame, Spotlight, Stars & wings, Badge stickers, Viewfinder, Light streaks. Sci-fi: Target brackets, Status meters, Scan grid, Visor bar. All are drawn from plain geometry (lines, arcs, polygons, gradients, text) on the device. With Ghost trails on too, small sparks trail behind moving faces in Live.
+  - Person & background can also Dim, desaturate (Mono) or put Scan lines on the background while the person stays sharp.
   - Colour palette: k-means main colours, plus "Looks that match" presets.
 - **Sharing:** save a look as a **recipe**, download it as a `.lenslab.json` file or copy a share link (`#r=…`; it shares settings, never photos). The same recipe runs in **Python/OpenCV** ([`python/`](python/README.md)).
 - **Boomerang & Speed:** make a new clip from a recording (forward and back, or 0.5×/2×), re-encoded on the device.
@@ -46,7 +47,7 @@ Save ─► toBlob / MediaRecorder ─► db.js: one IndexedDB transaction ─�
 | `src/image-input.js`, `src/camera.js`, `src/zip.js` | Decode and downscale photos, webcam capture, `.zip` export |
 | `src/engine.js`, `src/sketch.worker.js` | Loads OpenCV in a classic worker; render queue, sessions, models, watchdog, restart |
 | `src/styles.js` | The 19 style pipelines and filter stacks (every `cv.Mat` deleted in `finally`) |
-| `src/fx/*.js` | Scene pipeline: `segment` (PP-HumanSeg), `temporal` (motion trails, Farneback flow), `face` (YuNet), `views` (X-ray), `palette` (k-means), `models` (ONNX loader) |
+| `src/fx/*.js` | Scene pipeline: `segment` (PP-HumanSeg, background treatment), `temporal` (motion trails, Farneback flow), `face` (YuNet), `overlays` (procedural face overlays and motion particles), `views` (X-ray), `palette` (k-means), `models` (ONNX loader) |
 | `src/db.js` | IndexedDB schema v1: save/list/delete, recipes, quota, export, reset |
 | `src/styles.css` | Liquid-Glass-style design tokens and components (light and dark) |
 | `netlify.toml`, `_headers`, `scripts/fetch-opencv.sh`, `scripts/fetch-models.sh` | Netlify build (OpenCV.js and the two ONNX models, SHA-256 checked) and headers |

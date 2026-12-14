@@ -1516,6 +1516,69 @@ input[type="range"].wipe__handle:focus-visible::-moz-range-thumb { box-shadow: 0
 }
 .kind-chip__icon--spotlight { background: radial-gradient(circle at 50% 45%, #ffffff 0 18%, rgb(255 255 255 / 0.35) 40%, #1d1d1f 72%); }
 
+/* ---- J. More Face sparkle kinds (procedural icons), Person & background treatment ---- */
+.kind-chips__group {
+  grid-column: 1 / -1; margin: var(--sp-2) 0 0; font: 600 var(--fs-caption)/1.2 var(--font);
+  color: var(--text-2); text-transform: none;
+}
+.kind-chips__group:first-of-type { margin-top: 0; }
+.kind-chip__icon--wings::before {                          /* star over two wing shapes */
+  content: ""; position: absolute; left: 9px; top: 3px; width: 10px; height: 10px; background: #fff6c2;
+  clip-path: polygon(50% 0, 62% 38%, 100% 50%, 62% 62%, 50% 100%, 38% 62%, 0 50%, 38% 38%);
+}
+.kind-chip__icon--wings::after {
+  content: ""; position: absolute; left: 3px; right: 3px; top: 13px; height: 10px;
+  background: linear-gradient(90deg, #ff8fd0, #c8a6ff);
+  clip-path: polygon(0 0, 42% 70%, 50% 40%, 58% 70%, 100% 0, 80% 100%, 50% 75%, 20% 100%);
+}
+.kind-chip__icon--badges::before {                         /* outlined star sticker */
+  content: ""; position: absolute; inset: 5px; background: #ffd23f;
+  clip-path: polygon(50% 0, 61% 35%, 98% 35%, 68% 57%, 79% 91%, 50% 70%, 21% 91%, 32% 57%, 2% 35%, 39% 35%);
+  filter: drop-shadow(0 0 0 #fff);
+}
+.kind-chip__icon--badges { background: #1d1d1f radial-gradient(circle at 78% 78%, #ff5fa2 0 4px, #fff 4px 5.5px, transparent 5.5px); }
+.kind-chip__icon--viewfinder::before {                     /* corner marks + status dot */
+  content: ""; position: absolute; inset: 5px;
+  background:
+    linear-gradient(#ffecc8, #ffecc8) left top / 6px 2px no-repeat, linear-gradient(#ffecc8, #ffecc8) left top / 2px 6px no-repeat,
+    linear-gradient(#ffecc8, #ffecc8) right top / 6px 2px no-repeat, linear-gradient(#ffecc8, #ffecc8) right top / 2px 6px no-repeat,
+    linear-gradient(#ffecc8, #ffecc8) left bottom / 6px 2px no-repeat, linear-gradient(#ffecc8, #ffecc8) left bottom / 2px 6px no-repeat,
+    linear-gradient(#ffecc8, #ffecc8) right bottom / 6px 2px no-repeat, linear-gradient(#ffecc8, #ffecc8) right bottom / 2px 6px no-repeat;
+}
+.kind-chip__icon--viewfinder::after { content: ""; position: absolute; left: 11px; top: 11px; width: 6px; height: 6px; border-radius: 50%; background: #ff5a3c; }
+.kind-chip__icon--streak { background: #1d1d1f radial-gradient(circle at 50% 50%, #fffaf0 0 2px, rgb(255 245 225 / 0.5) 3px, transparent 9px); }
+.kind-chip__icon--streak::before, .kind-chip__icon--streak::after {
+  content: ""; position: absolute; left: 2px; right: 2px; top: 13px; height: 2px;
+  background: linear-gradient(90deg, transparent, #fffaf0, transparent);
+}
+.kind-chip__icon--streak::after { left: 13px; right: auto; top: 6px; width: 2px; height: 16px; background: linear-gradient(transparent, #fffaf0, transparent); }
+.kind-chip__icon--target::before {                         /* ring + crosshair */
+  content: ""; position: absolute; inset: 6px; border: 1.5px solid #5ff0ff; border-radius: 50%;
+}
+.kind-chip__icon--target::after {
+  content: ""; position: absolute; inset: 2px;
+  background:
+    linear-gradient(#5ff0ff, #5ff0ff) center / 1.5px 100% no-repeat,
+    linear-gradient(#5ff0ff, #5ff0ff) center / 100% 1.5px no-repeat;
+  -webkit-mask: radial-gradient(circle, transparent 0 4px, #000 4px); mask: radial-gradient(circle, transparent 0 4px, #000 4px);
+}
+.kind-chip__icon--meters::before {                         /* bar meters */
+  content: ""; position: absolute; left: 5px; right: 5px; bottom: 5px; height: 18px;
+  background:
+    linear-gradient(#5ff0ff, #5ff0ff) 0 100% / 3px 60% no-repeat, linear-gradient(#5ff0ff, #5ff0ff) 6px 100% / 3px 100% no-repeat,
+    linear-gradient(#5ff0ff, #5ff0ff) 12px 100% / 3px 40% no-repeat, linear-gradient(rgb(95 240 255 / 0.5), rgb(95 240 255 / 0.5)) 18px 100% / 3px 75% no-repeat;
+}
+.kind-chip__icon--scan { background: #1d1d1f repeating-linear-gradient(180deg, rgb(150 230 255 / 0.55) 0 1px, transparent 1px 4px); }
+.kind-chip__icon--scan::before { content: ""; position: absolute; inset: 4px 7px; border: 1.5px solid #aaebff; border-radius: 50%; }
+.kind-chip__icon--visor::before {                          /* metal band */
+  content: ""; position: absolute; left: 3px; right: 3px; top: 9px; height: 9px; border-radius: 50% 50% 40% 40% / 70% 70% 30% 30%;
+  background: linear-gradient(180deg, #ebf0f6, #96a0af 45%, #6ec8eb 55%, #3c4655);
+}
+.split-bg { width: 100%; }
+.split-bg .segmented__option { flex: 1 1 0; }
+.split-bg .segmented__option label { width: 100%; justify-content: center; text-align: center; }
+.field__label { margin: 0 0 var(--sp-1); font: 500 var(--fs-footnote, var(--fs-caption))/1.3 var(--font); }
+
 /* ---- H.10 Colour palette and Looks that match ---- */
 .palette-from { width: 100%; }
 .palette { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }

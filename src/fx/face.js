@@ -232,13 +232,27 @@
       return imageData;                                     // detection failed: leave the frame alone
     }
     extras.faces = geos.length;
-    if (!geos.length || strength <= 0) return imageData;
-    if (kind === 'spotlight') return spotlight(imageData, geos, strength);
+    if (strength <= 0) return imageData;
+    var fx = root.FX && root.FX.overlays;
+    var frameIndex = (ctx && ctx.frameIndex) || 0;
+    // Wave J: particles along recent face motion when Ghost trails are on too (Live only)
+    var parts = live && fx && scene.trails && scene.trails.on ? fx.stepParticles(state, geos, kind, frameIndex) : null;
+    var procedural = fx && fx.KINDS.indexOf(kind) >= 0;
+    var frameKind = procedural && fx.FRAME_KINDS.indexOf(kind) >= 0;
+    if (!geos.length && !frameKind && !(parts && parts.length)) return imageData;
+    var opts = { kind: kind, strength: strength, frameIndex: frameIndex, live: live, particles: parts, now: new Date() };
+    if (procedural) return fx.draw(imageData, geos, opts);
+    var base = imageData;
+    if (geos.length) base = kind === 'spotlight' ? spotlight(imageData, geos, strength) : drawCv(cv, imageData, geos, kind, frameIndex, strength);
+    return parts && parts.length && fx ? fx.draw(base, geos, opts) : base;
+  }
 
+  /** The original kinds (Sparkles, Pixel hearts, Chrome frame), drawn with OpenCV and blended by strength. */
+  function drawCv(cv, imageData, geos, kind, frameIndex, strength) {
     var owned = [];
     try {
       var mat = cv.matFromImageData(imageData); owned.push(mat);
-      geos.forEach(function (g) { drawKind(cv, mat, g, kind, ctx && ctx.frameIndex); });
+      geos.forEach(function (g) { drawKind(cv, mat, g, kind, frameIndex); });
       var drawn = mat.data;
       var src = imageData.data;
       var out = new Uint8ClampedArray(src.length);

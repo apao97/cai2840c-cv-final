@@ -56,3 +56,11 @@ Owner: orchestrator. Each entry names the decision, the reason, and who it affec
 - I-D5: Compare and X-ray are hidden in Fast mode. The switch is locked while recording, since the frame size would change. Without WebGL 2, or after a lost context, the app falls back to the worker filters and says so in the Lab.
 - Licensing: the shaders and renderer have no third-party code. YuNet is MIT. MIT and Apache 2.0 cover copyright, and Apache 2.0 also has a contributor patent grant. Neither guarantees freedom from every patent.
 - Sign-off: 187/187 unit, 103/103 Chromium e2e (OpenCV stub; real WebGL 2 in headless Chrome), axe 0 serious/critical.
+
+## Wave J / more Face sparkle kinds and split effects (2026-12-14)
+- J-D1: Eight new Face sparkle kinds (OVERLAY_KINDS, now 12) are drawn procedurally in the worker on an OffscreenCanvas 2D context (src/fx/overlays.js), using only lines, arcs, polygons, gradients and plain text, in face-local units (1 = eye distance) so they rotate and scale with the head. The kinds are wings, badges, viewfinder, streak, target, meters, scan and visor. The styling is original and generic; no SDK and no copied HUD design. Without OffscreenCanvas the frame is left unchanged.
+- J-D2: Strength scales opacity and, gently, size (0.8× to 1×). Viewfinder and Status meters draw at the frame edges, so they show even with no face in view. Meters show only generic measures (face size, picture brightness, tilt).
+- J-D3: With Ghost trails and Face sparkle both on in Live, particles spawn along the recent path of each face, in proportion to how far it moved. They last 14–26 frames, are capped at 120, use the kind's colours, and are kept in the Live session state only.
+- J-D4: Person & background gains a Background treatment, `split.bg` = none | dim | mono | scan. It is applied per pixel with weight (1 − mask), so the person stays sharp and the edge follows Edge softness. It is saved in scenes and recipes, and appears in the recipe summary.
+- J-D5: No face data is stored. Positions are smoothed per Live session, cleared on exit, and never saved.
+- Sign-off: 192/192 unit, 108/108 Chromium e2e (OpenCV stub; drawing covered by unit tests and checked visually in Chrome), axe 0 serious/critical. Real-camera look still to be checked on the live site.

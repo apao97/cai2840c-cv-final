@@ -2692,7 +2692,10 @@ function recipeScene() {
 }
 const MAX_RECIPES = 50;
 const FINDER_FOR = { split: 'pphumanseg', overlays: 'yunet' };
-const KIND_LABEL = { ghost: 'Ghost', neon: 'Neon', sketch: 'Pencil', starburst: 'Sparkles', pixel: 'Pixel hearts', frame: 'Chrome frame', spotlight: 'Spotlight' };
+const KIND_LABEL = { ghost: 'Ghost', neon: 'Neon', sketch: 'Pencil', starburst: 'Sparkles', pixel: 'Pixel hearts', frame: 'Chrome frame', spotlight: 'Spotlight',
+  wings: 'Stars & wings', badges: 'Badge stickers', viewfinder: 'Viewfinder', streak: 'Light streaks',
+  target: 'Target brackets', meters: 'Status meters', scan: 'Scan grid', visor: 'Visor bar' };
+const BG_LABEL = { dim: 'dim background', mono: 'mono background', scan: 'scan-line background' };
 
 function focusTopPill() {
   const pills = document.querySelectorAll('#layer-tray .layer-pill__select');
@@ -2734,7 +2737,7 @@ function recipeSummary(scene, name) {
   if (scene.split.on) rows.push(['Filters', `Filters: Person: ${fl(scene.split.subject)} · Background: ${fl(scene.layers)}`]);
   else rows.push(['Filters', `Filters: ${fl(scene.layers)}`]);
   const fx = [];
-  if (scene.split.on) fx.push('Person & background');
+  if (scene.split.on) fx.push(scene.split.bg && BG_LABEL[scene.split.bg] ? `Person & background (${BG_LABEL[scene.split.bg]})` : 'Person & background');
   if (scene.overlays.on) fx.push(`Face sparkle (${KIND_LABEL[scene.overlays.kind]})`);
   if (scene.trails.on) fx.push(`Ghost trails (${KIND_LABEL[scene.trails.kind]})`);
   if (scene.grain.living) fx.push('Living grain');

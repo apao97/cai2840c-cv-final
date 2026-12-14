@@ -34,20 +34,36 @@ export const H2_COPY = {
     on: 'Person & background on. Person filters start as a copy. Choose Person or Background to edit.',
     off: 'Person & background off.',
     feather: 'Edge softness', featherHelp: 'Softer blend around the person',
+    bgLegend: 'Background',
+    bgs: [
+      { value: 'none', label: 'Keep', hint: 'Background keeps its own filters' },
+      { value: 'dim', label: 'Dim', hint: 'Darker background, person stays bright' },
+      { value: 'mono', label: 'Mono', hint: 'Black-and-white background' },
+      { value: 'scan', label: 'Scan lines', hint: 'Dim background with cool scanlines and a faint grid' },
+    ],
     size: '(6.2 MB download, first time only)',
     finder: 'person finder',
   },
   face: {
     name: 'Face sparkle',
-    desc: 'Sparkles and frames that follow faces.',
+    desc: 'Sparkles, stickers, frames and sci-fi marks that follow faces.',
     privacy: 'Faces are found on this device only. Nothing is sent anywhere, and no face data is saved.',
     kindLegend: 'Sparkle kind',
     kinds: [
-      { value: 'starburst', label: 'Sparkles', hint: 'Y2K star twinkles' },
+      { value: 'starburst', label: 'Sparkles', hint: 'Y2K star twinkles', group: 'Retro & Y2K' },
       { value: 'pixel', label: 'Pixel hearts', hint: '8-bit hearts above you' },
       { value: 'frame', label: 'Chrome frame', hint: 'Shiny retro frame' },
       { value: 'spotlight', label: 'Spotlight', hint: 'Soft light on your face' },
+      { value: 'wings', label: 'Stars & wings', hint: 'A turning star and wing shapes that tilt with you' },
+      { value: 'badges', label: 'Badge stickers', hint: 'Outlined star, hexagon and arc stickers' },
+      { value: 'viewfinder', label: 'Viewfinder', hint: 'Corner marks, a status dot and a time counter' },
+      { value: 'streak', label: 'Light streaks', hint: 'Bloom and flare streaks on bright spots' },
+      { value: 'target', label: 'Target brackets', hint: 'Corner ticks, rings and crosshairs around faces', group: 'Sci-fi' },
+      { value: 'meters', label: 'Status meters', hint: 'Bar meters and short labels at the edges' },
+      { value: 'scan', label: 'Scan grid', hint: 'Scanlines and contour lines over faces' },
+      { value: 'visor', label: 'Visor bar', hint: 'A metal band across the brow' },
     ],
+    trailsTip: 'With Ghost trails on too, little sparks trail behind you in Live.',
     strength: 'Strength', strengthHelp: 'How strong the effect is',
     strengthText: (v) => `Sparkle strength ${v} percent`,
     size: '(0.2 MB download, first time only)',
@@ -84,13 +100,13 @@ export function createH2Rows({ h, getLab, onChange, announce, context, models })
   function radioSet(name, legend, options, cls, onPick) {
     const fs = h('fieldset', { class: cls, id: name },
       h('legend', { class: 'visually-hidden', text: legend }),
-      ...options.map((o) => h('div', { class: cls.includes('kind-chips') ? 'kind-chip' : 'segmented__option' },
+      ...options.flatMap((o) => [o.group ? h('p', { class: 'kind-chips__group', text: o.group }) : null, h('div', { class: cls.includes('kind-chips') ? 'kind-chip' : 'segmented__option' },
         h('input', { type: 'radio', name, id: `${name}-${o.value}`, value: o.value,
           'aria-describedby': `${name}-${o.value}-hint` }),
         h('label', { for: `${name}-${o.value}` },
           cls.includes('kind-chips') ? h('span', { class: `kind-chip__icon kind-chip__icon--${o.value}`, 'aria-hidden': 'true' }) : null,
           h('span', { class: cls.includes('kind-chips') ? 'kind-chip__name' : '', text: o.label })),
-        h('span', { class: 'visually-hidden', id: `${name}-${o.value}-hint`, text: o.hint }))));
+        h('span', { class: 'visually-hidden', id: `${name}-${o.value}-hint`, text: o.hint }))]).filter(Boolean));
     fs.addEventListener('change', (e) => { if (e.target.name === name) onPick(e.target.value); });
     return fs;
   }
@@ -132,7 +148,11 @@ export function createH2Rows({ h, getLab, onChange, announce, context, models })
   const feather = rangeField('split-feather', C.split.feather, C.split.featherHelp, 50, (v) => {
     const lab = getLab(); lab.split.feather = v; onChange(lab, 'split');
   });
-  const split = row('split', C.split.name, C.split.desc, { size: C.split.size, controls: [feather.node] });
+  const splitBg = radioSet('split-bg', C.split.bgLegend, C.split.bgs, 'segmented split-bg', (v) => {
+    const lab = getLab(); lab.split.bg = v; onChange(lab, 'split');
+  });
+  const splitBgField = h('div', { class: 'field' }, h('p', { class: 'field__label', 'aria-hidden': 'true', text: C.split.bgLegend }), splitBg);
+  const split = row('split', C.split.name, C.split.desc, { size: C.split.size, controls: [feather.node, splitBgField] });
 
   // ----- Face sparkle -----
   const faceKind = radioSet('face-kind', C.face.kindLegend, C.face.kinds, 'kind-chips', (v) => {
@@ -143,7 +163,8 @@ export function createH2Rows({ h, getLab, onChange, announce, context, models })
     const lab = getLab(); lab.overlays.strength = v; onChange(lab, 'overlays');
   });
   const face = row('overlays', C.face.name, C.face.desc, {
-    size: C.face.size, controls: [h('p', { class: 'lab-row__note', text: C.face.privacy }), faceKind, faceStr.node],
+    size: C.face.size, controls: [h('p', { class: 'lab-row__note', text: C.face.privacy }), faceKind, faceStr.node,
+      h('p', { class: 'field__help', id: 'face-trails-tip', text: C.face.trailsTip })],
   });
 
   const FEATURES = { split: { r: split, copy: C.split }, overlays: { r: face, copy: C.face } };
@@ -254,6 +275,7 @@ export function createH2Rows({ h, getLab, onChange, announce, context, models })
       r.controls.hidden = !on || busy;
     }
     feather.input.value = String(lab.split.feather); feather.out.textContent = String(lab.split.feather);
+    setRadio('split-bg', lab.split.bg || 'none');
     setRadio('face-kind', lab.overlays.kind);
     faceStr.input.value = String(lab.overlays.strength); faceStr.out.textContent = String(lab.overlays.strength);
     faceStr.input.setAttribute('aria-valuetext', C.face.strengthText(lab.overlays.strength));
